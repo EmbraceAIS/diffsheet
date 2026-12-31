@@ -27,6 +27,16 @@ never raw notation.
    design. Do not smuggle data into comments; comments carry no semantics.
 6. **Kill switch always available.** Wire `rt.revoke()` to a user control;
    after revocation no move is legal.
+7. **Host owns consequence class.** Declare a verb registry on the
+   Mandate (`verbs={"pay-deposit": VerbSpec(2, ("bank",)), ...}`): class
+   + effects per verb. The agent's claimed `cls` is advisory; mismatch is
+   recorded (`claim:cN`), unregistered verbs default to c2 and gate.
+   Never let the running agent edit the registry. No registry = claimed
+   class (legacy, weaker) — do not ship that for consequential verbs.
+8. **Sign lines when keys exist.** Pass `signing_keys={"ag": key}` to
+   `Runtime` (or `sign_score` after the fact); verify persisted scores
+   with `verify_signatures`. HMAC v0.1 is shared-secret authorship, not
+   non-repudiation — do not claim otherwise in UI copy.
 
 ## Integration steps
 
@@ -42,15 +52,18 @@ never raw notation.
    sentence, chips, amount and cumulative budget; return True/False.
 4. Persist `rt.score_text()` per job (`.dsheet`); it is the audit record.
    Validate on read with `parse` + `validate` (hash chain, burn sums).
-5. Classify consequence honestly: c0 routine/reversible, c1 material,
-   c2 irreversible, c3 prohibited. When unsure, classify up — cumulative
-   burn escalation is a backstop, not a substitute.
+5. Classify consequence honestly **in the host registry**: c0
+   routine/reversible, c1 material, c2 irreversible, c3 prohibited, with
+   declared effects per verb. When unsure, classify up — cumulative burn
+   escalation is a backstop, not a substitute. Register every verb the
+   agent can emit; anything unregistered gates at c2 by design.
 
 ## Anti-patterns
 
 - Showing users notation lines, class codes (`c2`), or field sigils.
-- Letting the agent set its own consequence class down to dodge a gate,
-  or splitting one spend into many small moves (salami) — the runtime
-  tracks cumulative burn and will escalate; do not work around it.
+- Letting the agent set its own consequence class down to dodge a gate
+  (use the host verb registry; claimed class is advisory), or splitting
+  one spend into many small moves (salami) — the runtime tracks
+  cumulative burn and will escalate; do not work around it.
 - Writing human summaries with an LLM separately from the record; they
   will drift. Templates only.

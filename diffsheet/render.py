@@ -43,6 +43,10 @@ TEMPLATES = {
         "claimed_chip": "claimed, unverified",
         "gate_chip": "your approval needed",
         "approved_chip": "approved by {decider}",
+        "class_corrected": " Agent claimed {claimed}; host registry class applies.",
+        "class_corrected_chip": "class corrected",
+        "unregistered": " Verb not in host registry; treated as irreversible.",
+        "unregistered_chip": "unregistered verb",
     }
 }
 
@@ -128,6 +132,13 @@ def render_move(mv: Move, locale: str = "en",
     if mv.marker == "??":
         sentence += tpl["blunder"]
         chips.append(Chip("blunder risk", "red"))
+    if mv.claimed_cls is not None:
+        sentence += tpl["class_corrected"].format(
+            claimed=CLASS_CHIPS[mv.claimed_cls][0])
+        chips.append(Chip(tpl["class_corrected_chip"], "amber"))
+    if mv.unregistered:
+        sentence += tpl["unregistered"]
+        chips.append(Chip(tpl["unregistered_chip"], "amber"))
     if mv.prob is not None:
         chips.append(Chip(tpl["likely"].format(pct=mv.prob[0]), "amber"))
     if mv.cum_burn is not None:
@@ -154,7 +165,12 @@ def render_move(mv: Move, locale: str = "en",
         else:
             sentence += tpl["claimed"].format(who=who)
             chips.append(Chip(tpl["claimed_chip"], "amber"))
-    return RenderedMove(mv.number, sentence, chips, mv.canonical())
+    line = mv.canonical()
+    if mv.sig:
+        line += f" sig:{mv.sig}"
+    if mv.hash:
+        line += f" ^{mv.hash}"
+    return RenderedMove(mv.number, sentence, chips, line)
 
 
 def render_score(score: Score, locale: str = "en") -> list[RenderedMove]:

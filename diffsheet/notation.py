@@ -10,6 +10,7 @@ are errors, so nothing semantic can hide in unparsed text).
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import re
 import sys
@@ -30,6 +31,13 @@ GATE_RE = re.compile(
     r"^G(?:(\d+)s)?(?:=(ok|no|esc):([a-z][a-z0-9_-]*))?$"
 )
 HASH_RE = re.compile(r"^\^([0-9a-f]{6})$")
+# Host-registry fields (fix 1): agent's claimed class when it disagreed
+# with the host registry, declared effects, unregistered-verb flag.
+CLAIM_RE = re.compile(r"^claim:c([0-3])$")
+EFFECTS_RE = re.compile(r"^fx:([a-z][a-z0-9_-]*(?:,[a-z][a-z0-9_-]*)*)$")
+UNREGISTERED = "unregistered"
+# Authorship signature (fix 2): truncated HMAC-SHA256, 16 hex chars.
+SIG_RE = re.compile(r"^sig:([0-9a-f]{16})$")
 SIGNAL_RE = re.compile(r"^s(\d+)$")
 TIER_RE = re.compile(r"^t:([dnga])$")  # digest, notify, gate, alarm
 TIME_RE = re.compile(r"^@(\S+)$")
@@ -64,6 +72,10 @@ class Move:
     time: str | None = None
     keyframe: tuple[int, str | None] | None = None
     hash: str | None = None
+    claimed_cls: int | None = None   # agent claim, when != registry class
+    effects: tuple[str, ...] = ()    # host-declared effects for the verb
+    unregistered: bool = False       # verb absent from host registry
+    sig: str | None = None           # HMAC authorship signature (fix 2)
     comments: list[str] = field(default_factory=list)
     variations: list["Variation"] = field(default_factory=list)
     extra: list[str] = field(default_factory=list)  # ordered raw fields
@@ -75,7 +87,7 @@ class Move:
         head += self.verb + (self.marker or "")
         parts = [head]
         for tok in self.extra:
-            if HASH_RE.match(tok):
+            if HASH_RE.match(tok) or SIG_RE.match(tok):
                 continue
             parts.append(_normalise(tok))
         return " ".join(parts)
@@ -237,6 +249,18 @@ class _Parser:
                        float(m.group(2)) if m.group(2) else None)
         elif m := HASH_RE.match(tok):
             mv.hash = m.group(1)
+        elif m := CLAIM_RE.match(tok):
+            if mv.claimed_cls is not None:
+                raise NotationError(f"move {mv.number}: duplicate claim field")
+            mv.claimed_cls = int(m.group(1))
+        elif m := EFFECTS_RE.match(tok):
+            mv.effects = tuple(m.group(1).split(","))
+        elif tok == UNREGISTERED:
+            mv.unregistered = True
+        elif m := SIG_RE.match(tok):
+            if mv.sig is not None:
+                raise NotationError(f"move {mv.number}: duplicate sig field")
+            mv.sig = m.group(1)
         elif m := SIGNAL_RE.match(tok):
             mv.signal = int(m.group(1))
         elif m := TIER_RE.match(tok):
@@ -283,6 +307,71 @@ def chain_hash(prev: str, mv: Move) -> str:
     return hashlib.sha256(f"{prev}|{mv.canonical()}".encode()).hexdigest()[:6]
 
 
+# -- authorship signatures (fix 2) -------------------------------------
+# The hash chain proves sequence, not authorship: anyone can recompute
+# it. An optional per-line signature binds a line to an actor key.
+# v0.1 demonstrator uses HMAC-SHA256 (stdlib only): that is
+# shared-secret authorship -- whoever holds the key can sign *and*
+# verify, so it is not non-repudiation. Asymmetric Ed25519 actor keys
+# are the roadmap; the `sig:` field shape is designed to survive that
+# swap (length/algorithm agility is an open choice, notation doc §9).
+SIG_HEX_LEN = 16
+
+
+def _key_bytes(key) -> bytes:
+    return key.encode() if isinstance(key, str) else bytes(key)
+
+
+def sign_move(key, prev_hash: str, mv: Move) -> str:
+    """Signature over canonical line content + previous hash."""
+    msg = f"{prev_hash}|{mv.canonical()}".encode()
+    return hmac.new(_key_bytes(key), msg, hashlib.sha256).hexdigest()[:SIG_HEX_LEN]
+
+
+def _set_sig(mv: Move, sig: str | None) -> None:
+    mv.sig = sig
+    mv.extra = [t for t in mv.extra if not SIG_RE.match(t)]
+    if sig:
+        mv.extra.append(f"sig:{sig}")
+
+
+def sign_score(score: Score, keys) -> Score:
+    """Sign every main-line move. `keys`: one key, or {actor: key}.
+
+    Moves whose actor has no key are left unsigned.
+    """
+    prev = genesis_hash(score)
+    for mv in score.moves:
+        key = keys.get(mv.actor) if isinstance(keys, dict) else keys
+        _set_sig(mv, sign_move(key, prev, mv) if key is not None else None)
+        prev = chain_hash(prev, mv)
+    return score
+
+
+def verify_signatures(score: Score, keys) -> dict:
+    """Verify signed lines; unsigned lines are reported, not errors.
+
+    Raises NotationError on a signature mismatch (tampered line, wrong
+    key, or a signed line whose actor has no key supplied).
+    """
+    prev, signed, unsigned = genesis_hash(score), 0, 0
+    for mv in score.moves:
+        if mv.sig is None:
+            unsigned += 1
+        else:
+            key = keys.get(mv.actor) if isinstance(keys, dict) else keys
+            if key is None:
+                raise NotationError(
+                    f"move {mv.number}: signed by {mv.actor!r} but no key supplied")
+            if not hmac.compare_digest(mv.sig, sign_move(key, prev, mv)):
+                raise NotationError(
+                    f"move {mv.number}: signature mismatch "
+                    "(tampered line or wrong key)")
+            signed += 1
+        prev = chain_hash(prev, mv)
+    return {"signed": signed, "unsigned": unsigned}
+
+
 def validate(score: Score) -> dict:
     """Return report dict; raises NotationError on hard violations."""
     warnings, events = [], []
@@ -302,6 +391,10 @@ def validate(score: Score) -> dict:
                 f"move {mv.number}: choice-as-signal forbidden for C2/C3 (v0.4 §4.6)")
         if mv.gate and mv.gate["decision"] and not mv.gate["decider"]:
             raise NotationError(f"move {mv.number}: gate decision without decider")
+        if mv.claimed_cls is not None and mv.claimed_cls == mv.cls:
+            warnings.append(
+                f"move {mv.number}: claim:c{mv.claimed_cls} matches recorded "
+                "class (claim field is for registry mismatches)")
         if mv.burn is not None:
             before = cum_burn
             cum_burn += mv.burn
@@ -326,7 +419,9 @@ def validate(score: Score) -> dict:
     if cum_burn > 100.0:
         events.append(f"mandate burn over 100% (total {cum_burn:g}%) — breach unless re-authored")
     return {"moves": len(score.moves), "cum_burn_pct": round(cum_burn, 2),
-            "result": score.result, "events": events, "warnings": warnings}
+            "result": score.result, "events": events, "warnings": warnings,
+            "signed": sum(1 for m in score.moves if m.sig),
+            "unsigned": sum(1 for m in score.moves if not m.sig)}
 
 
 def serialise(score: Score) -> str:
@@ -339,7 +434,9 @@ def serialise(score: Score) -> str:
 
 
 def _serialise_move(mv: Move) -> str:
-    s = mv.canonical()
+    s = mv.canonical()  # canonical excludes sig/hash (they seal it)
+    if mv.sig:
+        s += f" sig:{mv.sig}"
     if mv.hash:
         s += f" ^{mv.hash}"
     for c in mv.comments:

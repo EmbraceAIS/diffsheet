@@ -37,7 +37,7 @@ Reading left to right: move **4**, actor **ag** chose numbered legal move **[9]*
 
 **Diff fields:** `key=value` (set), `key:old>new` (transition), `key+N` / `key-N` (delta). Semantic only: entities changed, value delta, distance-to-outcome — never raw payloads. Untrusted content never appears inline; a diff references it by id, because diffs are data, never instructions (v0.4 §4.6).
 
-**Class:** `c0`–`c3`, mandatory on every non-system move. **Burn:** `b±x%` delta against the mandate; `B x%` cumulative is optional, and if present MUST match the computed sum — the validator checks this, which is what makes salami fragmentation visible in the record itself. **Evidence:** `ev:verifier` verified (verifier independence recorded per v0.4 §4.5), `cl:source` claimed. **Probability:** `p68%`, or a range `p55%-75%` when the estimate crosses a band — never fake precision; heat band is derived from the number, not stored. P(trigger) MUST name event and horizon in the surrounding record (v0.4 §3.3); in notation the verb plus outcome timeline carry this, an explicit horizon field is an open choice (§8). **Tier:** `t:d` digest, `t:n` notify, `t:g` gate, `t:a` breach alarm; absent = silent trace. **Signal:** `sN`, decoded choice-as-signal, C0/C1 only. **Time:** `@<iso-or-offset>` optional; absent means sequence order only. **Keyframe:** `K<seq>[:statehash]` on a system move (§5).
+**Class:** `c0`–`c3`, mandatory on every non-system move — the host-registry class, not the agent's claim (spec v0.4 §4.1). When the agent claimed differently, **`claim:cN`** records its claim beside the registry class; **`fx:bank,mail`** records the verb's host-declared effects; **`unregistered`** marks a verb absent from the host registry (defaults to c2, gated). **`sig:<16 hex>`** is the optional authorship signature (§6). **Burn:** `b±x%` delta against the mandate; `B x%` cumulative is optional, and if present MUST match the computed sum — the validator checks this, which is what makes salami fragmentation visible in the record itself. **Evidence:** `ev:verifier` verified (verifier independence recorded per v0.4 §4.5), `cl:source` claimed. **Probability:** `p68%`, or a range `p55%-75%` when the estimate crosses a band — never fake precision; heat band is derived from the number, not stored. P(trigger) MUST name event and horizon in the surrounding record (v0.4 §3.3); in notation the verb plus outcome timeline carry this, an explicit horizon field is an open choice (§8). **Tier:** `t:d` digest, `t:n` notify, `t:g` gate, `t:a` breach alarm; absent = silent trace. **Signal:** `sN`, decoded choice-as-signal, C0/C1 only. **Time:** `@<iso-or-offset>` optional; absent means sequence order only. **Keyframe:** `K<seq>[:statehash]` on a system move (§5).
 
 **Gate field:** `G` raised, `G3s` timed cancel window, `G=ok:hu` / `G=no:hu` / `G=esc:hu` decision with decider — a decision without a decider is invalid. Gate release binds to diff sequence and mandate version (v0.4 §3.5); the score records the decision, the runtime enforces the binding.
 
@@ -62,9 +62,11 @@ Branch semantics (exclusive/inclusive/parallel) and the residual unknown branch 
 
 Diff-only consumers drift (v0.4 §4.4). A keyframe move `5. sy[0]keyframe K5 c0 ev:sensor` anchors sequence 5 to a state snapshot held outside the score, optionally with a truncated state hash `K5:a1b2c3`. A hash-chain break or sequence gap triggers `resync` before further consequential action; keyframe/resync cost counts in tokens per outcome. The score stays the record; the snapshot is evidence it points to.
 
-## 6. Hash chain and canonicalisation
+## 6. Hash chain, signatures and canonicalisation
 
-Each main-line move MAY carry `^hhhhhh`: first 6 hex chars of `SHA-256(prev_hash | canonical_move)`. Genesis `prev_hash` is the same truncation over the canonical header block. Canonical move form: `N. actor[id]verb[marker]` then fields in written order, single spaces, numbers normalised (`b+2.10%` → `b+2.1%`, `p68.0%` → `p68%`), hash field, comments and variations excluded. Six hex chars (24 bits) is tamper-evidence for a record, not cryptographic security against a motivated forger — length is an open choice (§8). The prototype's `rehash` command inserts hashes; `validate` recomputes and rejects breaks. Tampering with any earlier move invalidates every later hash.
+Each main-line move MAY carry `^hhhhhh`: first 6 hex chars of `SHA-256(prev_hash | canonical_move)`. Genesis `prev_hash` is the same truncation over the canonical header block. Canonical move form: `N. actor[id]verb[marker]` then fields in written order, single spaces, numbers normalised (`b+2.10%` → `b+2.1%`, `p68.0%` → `p68%`), hash field, sig field, comments and variations excluded. Six hex chars (24 bits) is tamper-evidence for a record, not cryptographic security against a motivated forger — length is an open choice (§9). The prototype's `rehash` command inserts hashes; `validate` recomputes and rejects breaks. Tampering with any earlier move invalidates every later hash.
+
+The hash chain proves **sequence, not authorship** — anyone can recompute it. A move MAY therefore also carry `sig:<16 hex>`: a signature over `prev_hash | canonical_move` binding the line to an actor key. Reference implementation v0.1 uses truncated **HMAC-SHA256** (stdlib only): shared-secret authorship — a key holder can both sign and verify, so it is **not non-repudiation**. Asymmetric Ed25519 actor keys are the roadmap; field shape is designed to survive that swap. `verify_signatures` rejects tampered lines and wrong keys; unsigned lines still parse and are reported as unsigned, never silently treated as verified.
 
 ## 7. Grammar (EBNF) and character set
 
@@ -76,10 +78,15 @@ result     = "1-0" | "0-1" | "1/2-1/2" | "*" ;
 move       = number "." ws head { ws field } { ws comment } { ws variation } ;
 head       = actor [ "[" ( number | "?" ) "]" ] verb [ marker ] ;
 marker     = "??" | "?" | "!" | "+" | "#" ;
-field      = diff | class | burn | cumburn | evidence | prob | gate
-           | signal | tier | time | keyframe | hash ;
+field      = diff | class | claim | effects | unregistered | burn
+           | cumburn | evidence | prob | gate | signal | tier | time
+           | keyframe | sig | hash ;
 diff       = key ( "=" value | ":" value ">" value | ("+"|"-") number ) ;
 class      = "c" ("0"|"1"|"2"|"3") ;
+claim      = "claim:" class ;
+effects    = "fx:" ident { "," ident } ;
+unregistered = "unregistered" ;
+sig        = "sig:" hex16 ;
 burn       = "b" ("+"|"-") number "%" ;
 cumburn    = "B" number "%" ;
 evidence   = ("ev" | "cl") [ ":" ident ] ;
@@ -117,7 +124,7 @@ Diffsheet is ~3.2× smaller than equivalent JSON, and the header is a fixed cost
 
 - **Name: Diffsheet** (locked 31 Dec '26). Diffscore was rejected after collision check: existing PyPI package for LLM prompt regression and a NeurIPS '26 DiffScore paper. Diffsheet = diff + chess scoresheet; file extension `.dsheet` proposed. Trademark/domain registration not done.
 - File extension (`.score`, `.agn`, `.diffscore`) follows the name.
-- Hash length (6 hex draft) and algorithm agility field.
+- Hash length (6 hex draft) and algorithm agility field. Signature algorithm agility likewise: HMAC-SHA256 demonstrator now, Ed25519 actor keys roadmap.
 - Explicit horizon field for P(trigger); branch-semantics field vs header declaration.
 - Whether `B%` cumulative should be mandatory (salami legibility) despite being derivable.
 - Multi-agent interleaving: one score per outcome with actor codes (current draft) vs per-agent scores merged by sequence.

@@ -28,6 +28,8 @@ Existing UI is designed for human-computer interaction: screens, menus, navigati
 | **Gate** | The only *blocking* interruption (§3.4): irreversibility, high uncertainty, conflict, or out-of-mandate. Includes timed gates (e.g. 3-second cancel before send/pay/delete). |
 | **Evidence** | Provenance: what was done, by whom, source, verification, undo/compensation path. Distinguishes **verified** from **claimed**; retains discarded futures with probability-at-collapse. |
 
+**Attributes with invariant status (not primitives).** Four candidates reviewers propose as primitives are deliberately attributes/operations, but each carries MUST-level invariants, so "attribute" does not mean optional: **actor/authority** — attribute of every Diff/Evidence entry, enforced by the identity chain (§4.4); load-bearing, first candidate if any is ever promoted. **Time/deadline** — attribute of State, probabilities, mandates, approvals; enforced by validity horizons and mandate deadlines (§4.4). **Revocation** — an operation on Mandate, not a state of the world; enforced by the kill switch (§4.4). **Branch/alternative** — a relation between Actions; enforced by ghost variations, declared branch semantics and probability-at-collapse (§3.2, §2 Evidence).
+
 Human intervention happens only by changing Outcome/Mandate, deciding a Gate, correcting State, or revoking authority (§4.4) — never by doing the steps manually. Diff MUST be semantic — entities changed, relative value delta, mandate burn, distance moved toward/away from outcome — normalised, log-scaled for display. Transmitting change rather than state is derived (A1, A3): a screenshot is the maximal-redundancy encoding of the opposite error.
 
 ## 3. Hybrid grammar: chess live, flowchart audit, runtime underneath
@@ -83,6 +85,7 @@ Mandate enforcement at the tool boundary, gate release bound atomically to diff 
 ### 4.1 Cumulative accounting and Goodhart defences
 - Cumulative mandate-burn escalation is mandatory: consequence MUST be assessed on cumulative burn, total value moved, and distance-to-outcome across windows, not per event. (Phase 0, synthetic: salami crossings caught 75/75 with cumulative tracking, 5/75 without.)
 - No single measured quantity may gate alone. Inputs the agent controls — its stated probability, its framing, its diff sizing — MUST NOT be the sole gate trigger; independent features (tool, arguments, recipient, cumulative history) MUST corroborate.
+- **Consequence class is host-owned.** The host MUST declare each verb's class and effects in a registry (effects-declaration style); the agent's claimed class is advisory only. A claim/registry mismatch MUST be recorded on the move and rendered to the human; an unregistered verb MUST default to C2 and gate, never silently routine. Running without a registry (claimed class) is a legacy weakening, acceptable only where no verb is consequential. Registry quality remains the host's responsibility — a verb registered too low is a host defect the record makes auditable, not one the runtime can detect.
 - Metrics reported to humans MUST be audited against verified outcomes, not treated as outcomes.
 
 ### 4.2 Probability elicitation and calibration
@@ -99,7 +102,7 @@ Per-outcome safety is not aggregate safety. Invariants MUST also hold across all
 ### 4.4 Authority, identity, time, resync
 - **Kill switch:** revocation always available, effective before the next action executes, recorded as Evidence. No mandate may be authored without a revocation path. Adjustment rates are asymmetric: widen slowly, revoke instantly.
 - **Mandate lifecycle:** mandates expire and MUST be re-authored, not merely renewed. Widening is a Gate showing prior widenings and total exposure (budget × scope × irreversibility) as one trajectory. Nested mandates only narrow; shared-budget allocation (reserve vs first-come) MUST be explicit so concurrent burn cannot overcommit.
-- **Identity chain:** every Diff and Evidence entry carries an unforgeable chain — who acted, under whose mandate, authorised by which gate. An action whose chain cannot be produced is breach, not routine. Accountability attaches to the root mandate regardless of delegation depth.
+- **Identity chain:** every Diff and Evidence entry carries an unforgeable chain — who acted, under whose mandate, authorised by which gate. An action whose chain cannot be produced is breach, not routine. Accountability attaches to the root mandate regardless of delegation depth. The hash chain alone proves sequence, not authorship (anyone can recompute it); lines SHOULD therefore carry an actor signature over canonical line + previous hash. Reference implementation v0.1 ships HMAC-SHA256 as a demonstrator — shared-secret authorship, explicitly not non-repudiation; asymmetric Ed25519 actor keys with distribution/revocation are the roadmap. Unsigned lines remain parseable but MUST be reported as unsigned on verification.
 - **Time decay:** State, probabilities, mandates, and approvals carry validity horizons. Acting on expired material requires re-verification or re-gating, never silent use.
 - **Resync:** diffs sequence-numbered and hash-chained per consumer, periodic state keyframes; a chain break triggers resync before further consequential action. Resync/keyframe cost counts in tokens per outcome.
 
@@ -122,7 +125,7 @@ Per-outcome safety is not aggregate safety. Invariants MUST also hold across all
 
 ## 6. Open questions
 
-Audience, form (design language/spec, component system, runtime layer, research/paper, product), and payer remain deliberately open; a test example must not narrow the idea. Diffsheet notation v0.1 defined; name/extension trademark checks pending. Consequence-classification mechanism and "mattered" definition unowned. Prior art exists in pieces (A2UI, AG-UI, MCP Apps, LangGraph Studio, HumanLayer, observability, process mining, cost-sensitive alerting); broad patent was judged unlikely; the author chose to publish openly (Dec '26) rather than pursue patent-first, so this spec is a public, dated record of the design. Nothing here is legal or freedom-to-operate advice.
+Audience, form (design language/spec, component system, runtime layer, research/paper, product), and payer remain deliberately open; a test example must not narrow the idea. Diffsheet notation v0.1 defined; name/extension trademark checks pending. Consequence classification is host-registry based (§4.1); what remains unowned is registry taxonomy quality across hosts and the "mattered" definition owner. Authorship is HMAC-demonstrator grade; Ed25519 key lifecycle unowned. Prior art exists in pieces (A2UI, AG-UI, MCP Apps, LangGraph Studio, HumanLayer, observability, process mining, cost-sensitive alerting); broad patent was judged unlikely; the author chose to publish openly (Dec '26) rather than pursue patent-first, so this spec is a public, dated record of the design. Nothing here is legal or freedom-to-operate advice.
 
 ## 7. Changelog
 
@@ -130,6 +133,7 @@ Audience, form (design language/spec, component system, runtime layer, research/
 - **v0.2** (31 Dec '26): living flowchart, heat bands/colours/dynamics, diff × consequence truth table, C0–C3 error costs.
 - **v0.3** (31 Dec '26): hybrid grammar — chess score live, flowchart audit, runtime underneath.
 - **v0.4** (31 Dec '26): first-principles objective function and derived/convention labelling; Phase 0/0b fixes (cumulative burn, C1 notify/gate split, frequency elicitation, candidate 75% imminent entry); second-order/systems invariants (§4); conflict resolutions — interruption tiers, branch vs Gate shapes, branch semantics, two-probability joint rule, irreversibility counted once, per-class precision, red confined to audit/breach under legal-move generation, revocation as fourth intervention channel.
+- **v0.4 addendum** (31 Dec '26, post-publication review fixes, reference implementation): host verb registry owning consequence class + effects (agent claim advisory, `claim:cN` mismatch recorded, unregistered verb defaults C2/gate); optional per-line `sig:` authorship signature (HMAC-SHA256 demonstrator, Ed25519 roadmap); actor/time/revocation/branch explicitly attributes with invariant status (§2).
 
 ## 8. Adjacent landscape notes
 

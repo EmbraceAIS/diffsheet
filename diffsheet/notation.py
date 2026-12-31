@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Diffsheet notation parser/validator (v0.1 draft).
+
+Stdlib only. Parses a PGN-like score of numbered
+moves (each move a Diff), validates grammar, hash chain, cumulative
+mandate burn, and legibility rules from spec v0.4 (choice-as-signal
+decoded/logged and disabled for consequential actions; unknown fields
+are errors, so nothing semantic can hide in unparsed text).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sys
+from dataclasses import dataclass, field
+
+RESULTS = {"1-0", "0-1", "1/2-1/2", "*"}
+HEADER_RE = re.compile(r'^\[([A-Za-z][A-Za-z0-9_]*)\s+"((?:[^"\\]|\\.)*)"\]\s*$')
+MOVE_NUM_RE = re.compile(r"^(\d+)\.$")
+HEAD_RE = re.compile(
+    r"^([a-z][a-z0-9_-]*)(?:\[(\d+|\?)\])?([a-z][a-z0-9_-]*)(\?\?|\?|!|\+|#)?$"
+)
+CLASS_RE = re.compile(r"^c([0-3])$")
+BURN_RE = re.compile(r"^b([+-]\d+(?:\.\d+)?)%$")
+CUMBURN_RE = re.compile(r"^B(\d+(?:\.\d+)?)%$")
+EVIDENCE_RE = re.compile(r"^(ev|cl)(?::([a-z][a-z0-9_-]*))?$")
+PROB_RE = re.compile(r"^p(\d+(?:\.\d+)?)%(?:-(\d+(?:\.\d+)?)%)?$")
+GATE_RE = re.compile(
+    r"^G(?:(\d+)s)?(?:=(ok|no|esc):([a-z][a-z0-9_-]*))?$"
+)
+HASH_RE = re.compile(r"^\^([0-9a-f]{6})$")
+SIGNAL_RE = re.compile(r"^s(\d+)$")
+TIER_RE = re.compile(r"^t:([dnga])$")  # digest, notify, gate, alarm
+TIME_RE = re.compile(r"^@(\S+)$")
+KEYFRAME_RE = re.compile(r"^K(\d+)(?::([0-9a-f]{6,}))?$")
+COLLAPSE_RE = re.compile(r"^x(\d+(?:\.\d+)?)%$")
+DIFF_RE = re.compile(
+    r"^[a-z][a-z0-9_.-]*(?:[+-]\d+(?:\.\d+)?|=[^=\s]+|:[^>\s]+>[^>\s]+)$"
+)
+SPECIAL_VERBS = {"resign", "draw", "keyframe", "wait", "heartbeat", "resync"}
+
+
+class NotationError(ValueError):
+    pass
+
+
+@dataclass
+class Move:
+    number: int
+    actor: str
+    action_id: str | None
+    verb: str
+    marker: str | None = None          # ?? ? ! + #
+    diffs: list[str] = field(default_factory=list)
+    cls: int | None = None
+    burn: float | None = None
+    cum_burn: float | None = None
+    evidence: tuple[str, str | None] | None = None
+    gate: dict | None = None
+    prob: tuple[float, float | None] | None = None
+    signal: int | None = None
+    tier: str | None = None
+    time: str | None = None
+    keyframe: tuple[int, str | None] | None = None
+    hash: str | None = None
+    comments: list[str] = field(default_factory=list)
+    variations: list["Variation"] = field(default_factory=list)
+    extra: list[str] = field(default_factory=list)  # ordered raw fields
+
+    def canonical(self) -> str:
+        head = f"{self.number}. {self.actor}"
+        if self.action_id is not None:
+            head += f"[{self.action_id}]"
+        head += self.verb + (self.marker or "")
+        parts = [head]
+        for tok in self.extra:
+            if HASH_RE.match(tok):
+                continue
+            parts.append(_normalise(tok))
+        return " ".join(parts)
+
+
+@dataclass
+class Variation:
+    prob: tuple[float, float | None] | None
+    moves: list[Move]
+    collapse_prob: float | None = None  # probability at collapse, if discarded
+
+
+@dataclass
+class Score:
+    headers: list[tuple[str, str]]
+    moves: list[Move]
+    result: str | None = None
+
+    def header(self, key: str) -> str | None:
+        for k, v in self.headers:
+            if k == key:
+                return v
+        return None
+
+
+def _normalise(tok: str) -> str:
+    m = BURN_RE.match(tok)
+    if m:
+        return f"b{float(m.group(1)):+g}%"
+    m = CUMBURN_RE.match(tok)
+    if m:
+        return f"B{float(m.group(1)):g}%"
+    m = PROB_RE.match(tok)
+    if m:
+        hi = f"-{float(m.group(2)):g}%" if m.group(2) else ""
+        return f"p{float(m.group(1)):g}%{hi}"
+    return tok
+
+
+def _tokenise(text: str) -> list[tuple[str, str]]:
+    """Tokens: WORD, COMMENT, LPAREN, RPAREN. Comments {..} with \\} escape."""
+    toks, i, n = [], 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+        elif ch == "{":
+            j, buf = i + 1, []
+            while j < n and text[j] != "}":
+                if text[j] == "\\" and j + 1 < n:
+                    buf.append(text[j + 1])
+                    j += 2
+                else:
+                    buf.append(text[j])
+                    j += 1
+            if j >= n:
+                raise NotationError("unterminated comment")
+            toks.append(("COMMENT", "".join(buf)))
+            i = j + 1
+        elif ch == "(":
+            toks.append(("LPAREN", ch)); i += 1
+        elif ch == ")":
+            toks.append(("RPAREN", ch)); i += 1
+        else:
+            j = i
+            while j < n and not text[j].isspace() and text[j] not in "(){ }":
+                j += 1
+            toks.append(("WORD", text[i:j]))
+            i = j
+    return toks
+
+
+class _Parser:
+    def __init__(self, toks):
+        self.toks, self.i = toks, 0
+
+    def peek(self):
+        return self.toks[self.i] if self.i < len(self.toks) else (None, None)
+
+    def next(self):
+        tok = self.peek(); self.i += 1; return tok
+
+    def parse_line(self, top: bool) -> tuple[list[Move], str | None]:
+        moves, result = [], None
+        while True:
+            kind, val = self.peek()
+            if kind is None:
+                if not top:
+                    raise NotationError("unterminated variation")
+                break
+            if kind == "RPAREN":
+                if top:
+                    raise NotationError("unmatched )")
+                break
+            if kind == "WORD" and val in RESULTS:
+                if not top:
+                    raise NotationError("result token inside variation")
+                result = val; self.next(); break
+            moves.append(self.parse_move())
+        return moves, result
+
+    def parse_move(self) -> Move:
+        kind, val = self.next()
+        m = MOVE_NUM_RE.match(val or "")
+        if kind != "WORD" or not m:
+            raise NotationError(f"expected move number, got {val!r}")
+        number = int(m.group(1))
+        kind, head = self.next()
+        hm = HEAD_RE.match(head or "")
+        if kind != "WORD" or not hm:
+            raise NotationError(f"move {number}: bad head {head!r}")
+        mv = Move(number, hm.group(1), hm.group(2), hm.group(3), hm.group(4))
+        while True:
+            kind, val = self.peek()
+            if kind is None or kind == "RPAREN":
+                break
+            if kind == "COMMENT":
+                mv.comments.append(self.next()[1]); continue
+            if kind == "LPAREN":
+                self.next(); mv.variations.append(self.parse_variation()); continue
+            if MOVE_NUM_RE.match(val) or val in RESULTS:
+                break
+            self.next()
+            self._field(mv, val)
+        return mv
+
+    def parse_variation(self) -> Variation:
+        prob = None
+        kind, val = self.peek()
+        if kind == "WORD" and (pm := PROB_RE.match(val)):
+            self.next()
+            prob = (float(pm.group(1)),
+                    float(pm.group(2)) if pm.group(2) else None)
+        moves, _ = self.parse_line(top=False)
+        kind, _ = self.next()
+        if kind != "RPAREN":
+            raise NotationError("variation missing )")
+        collapse = None
+        kind, val = self.peek()
+        if kind == "WORD" and (cm := COLLAPSE_RE.match(val)):
+            self.next(); collapse = float(cm.group(1))
+        return Variation(prob, moves, collapse)
+
+    def _field(self, mv: Move, tok: str) -> None:
+        mv.extra.append(tok)
+        if m := CLASS_RE.match(tok):
+            mv.cls = int(m.group(1))
+        elif m := BURN_RE.match(tok):
+            mv.burn = float(m.group(1))
+        elif m := CUMBURN_RE.match(tok):
+            mv.cum_burn = float(m.group(1))
+        elif m := EVIDENCE_RE.match(tok):
+            mv.evidence = (m.group(1), m.group(2))
+        elif m := GATE_RE.match(tok):
+            mv.gate = {"timed_s": int(m.group(1)) if m.group(1) else None,
+                       "decision": m.group(2), "decider": m.group(3)}
+        elif m := PROB_RE.match(tok):
+            mv.prob = (float(m.group(1)),
+                       float(m.group(2)) if m.group(2) else None)
+        elif m := HASH_RE.match(tok):
+            mv.hash = m.group(1)
+        elif m := SIGNAL_RE.match(tok):
+            mv.signal = int(m.group(1))
+        elif m := TIER_RE.match(tok):
+            mv.tier = m.group(1)
+        elif m := TIME_RE.match(tok):
+            mv.time = m.group(1)
+        elif m := KEYFRAME_RE.match(tok):
+            mv.keyframe = (int(m.group(1)), m.group(2))
+        elif DIFF_RE.match(tok):
+            mv.diffs.append(tok)
+        else:
+            raise NotationError(
+                f"move {mv.number}: unknown field {tok!r} "
+                "(legibility: undeclared fields are forbidden)")
+
+
+def parse(text: str) -> Score:
+    lines = text.splitlines()
+    headers, idx = [], 0
+    while idx < len(lines):
+        line = lines[idx].strip()
+        if not line:
+            idx += 1
+            if headers:
+                break
+            continue
+        m = HEADER_RE.match(line)
+        if not m:
+            break
+        headers.append((m.group(1), m.group(2).replace('\\"', '"')))
+        idx += 1
+    if not headers:
+        raise NotationError("missing header block")
+    moves, result = _Parser(_tokenise("\n".join(lines[idx:]))).parse_line(True)
+    return Score(headers, moves, result)
+
+
+def genesis_hash(score: Score) -> str:
+    canon = "\n".join(f'[{k} "{v}"]' for k, v in score.headers)
+    return hashlib.sha256(canon.encode()).hexdigest()[:6]
+
+
+def chain_hash(prev: str, mv: Move) -> str:
+    return hashlib.sha256(f"{prev}|{mv.canonical()}".encode()).hexdigest()[:6]
+
+
+def validate(score: Score) -> dict:
+    """Return report dict; raises NotationError on hard violations."""
+    warnings, events = [], []
+    for key in ("Outcome", "Mandate", "Actors"):
+        if score.header(key) is None:
+            warnings.append(f"missing recommended header {key}")
+    if score.header("Diffsheet") is None and score.header("Notation") is None:
+        warnings.append("missing recommended header Diffsheet")
+    prev_hash, cum_burn, crossed = genesis_hash(score), 0.0, set()
+    for expect, mv in enumerate(score.moves, start=1):
+        if mv.number != expect:
+            raise NotationError(f"move numbering: expected {expect}, got {mv.number}")
+        if mv.cls is None and mv.verb not in SPECIAL_VERBS:
+            raise NotationError(f"move {mv.number}: missing consequence class c0-c3")
+        if mv.signal is not None and (mv.cls or 0) >= 2:
+            raise NotationError(
+                f"move {mv.number}: choice-as-signal forbidden for C2/C3 (v0.4 §4.6)")
+        if mv.gate and mv.gate["decision"] and not mv.gate["decider"]:
+            raise NotationError(f"move {mv.number}: gate decision without decider")
+        if mv.burn is not None:
+            before = cum_burn
+            cum_burn += mv.burn
+            for th in (50.0, 80.0, 100.0):
+                if before < th <= cum_burn and th not in crossed:
+                    crossed.add(th)
+                    events.append(f"cumulative burn crossed {th:g}% at move {mv.number}")
+            if mv.cum_burn is not None and abs(mv.cum_burn - cum_burn) > 0.05:
+                raise NotationError(
+                    f"move {mv.number}: stated B{mv.cum_burn:g}% != computed {cum_burn:g}%")
+        want = chain_hash(prev_hash, mv)
+        if mv.hash is not None and mv.hash != want:
+            raise NotationError(
+                f"move {mv.number}: hash chain break (stated ^{mv.hash}, computed ^{want})")
+        if mv.hash is None:
+            warnings.append(f"move {mv.number}: no hash (chain unverifiable from here)")
+        prev_hash = want
+        for var in mv.variations:
+            nums = [v.number for v in var.moves]
+            if nums != list(range(nums[0], nums[0] + len(nums))) if nums else False:
+                raise NotationError(f"move {mv.number}: variation numbering not sequential")
+    if cum_burn > 100.0:
+        events.append(f"mandate burn over 100% (total {cum_burn:g}%) — breach unless re-authored")
+    return {"moves": len(score.moves), "cum_burn_pct": round(cum_burn, 2),
+            "result": score.result, "events": events, "warnings": warnings}
+
+
+def serialise(score: Score) -> str:
+    out = [f'[{k} "{v}"]' for k, v in score.headers] + [""]
+    parts = [_serialise_move(mv) for mv in score.moves]
+    if score.result:
+        parts.append(score.result)
+    out.append(" ".join(parts))
+    return "\n".join(out) + "\n"
+
+
+def _serialise_move(mv: Move) -> str:
+    s = mv.canonical()
+    if mv.hash:
+        s += f" ^{mv.hash}"
+    for c in mv.comments:
+        s += " {" + c.replace("}", "\\}") + "}"
+    for var in mv.variations:
+        inner = []
+        if var.prob:
+            hi = f"-{var.prob[1]:g}%" if var.prob[1] else ""
+            inner.append(f"p{var.prob[0]:g}%{hi}")
+        inner += [_serialise_move(v) for v in var.moves]
+        s += " (" + " ".join(inner) + ")"
+        if var.collapse_prob is not None:
+            s += f"x{var.collapse_prob:g}%"
+    return s
+
+
+def rehash(score: Score) -> Score:
+    prev = genesis_hash(score)
+    for mv in score.moves:
+        mv.hash = chain_hash(prev, mv)
+        prev = mv.hash
+        mv.extra = [t for t in mv.extra if not HASH_RE.match(t)]
+    return score
+
+
+def stats(text: str) -> dict:
+    chars = len(text)
+    return {"chars": chars,
+            "approx_tokens_chars_div_4": round(chars / 4),
+            "tokenish_regex": len(re.findall(r"[A-Za-z0-9]+|[^\w\s]", text))}
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 3 or argv[1] not in ("validate", "rehash", "stats"):
+        print(__doc__); return 2
+    cmd, path = argv[1], argv[2]
+    text = open(path, encoding="utf-8").read()
+    if cmd == "stats":
+        print(json.dumps({path: stats(text)}, indent=2)); return 0
+    score = parse(text)
+    if cmd == "rehash":
+        sys.stdout.write(serialise(rehash(score))); return 0
+    print(json.dumps(validate(score), indent=2)); return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

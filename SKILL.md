@@ -1,0 +1,56 @@
+---
+name: diffsheet
+description: Add Diffsheet supervision to an agent project — declare outcome and mandate, emit one compact move per action, gate irreversible steps through a human approval callback, render plain-language sentences with colour chips. Use when a project runs AI agents that spend money, send messages, or take irreversible actions and needs auditable, low-interruption human oversight.
+---
+
+# Diffsheet integration skill
+
+Diffsheet is a chess-like scoresheet for agent work. You (the coding agent)
+integrate it; the running agent emits moves; the human sees sentences,
+never raw notation.
+
+## Rules you must not break
+
+1. **Humans never see raw Diffsheet by default.** Render sentences + chips
+   via `render_move` / `rt.rendered()`. The notation line is the audit
+   layer, revealed on tap.
+2. **Mandate before moves.** Every job declares an Outcome and a Mandate
+   (budget, deadline, forbidden verbs, gate verbs/classes) before the
+   agent acts. Illegal moves must be rejected before execution, not
+   warned about after.
+3. **Gate the irreversible.** Consequence class c2/c3, payments, sends and
+   deletes pause at a Gate through the host approval callback, with a
+   timed-cancel window (default 3s). Never auto-approve.
+4. **Evidence is verified or claimed — say which.** `ev:<verifier>` only
+   when an independent check happened; otherwise `cl:<source>`.
+5. **No covert fields.** Unknown notation fields are parse errors by
+   design. Do not smuggle data into comments; comments carry no semantics.
+6. **Kill switch always available.** Wire `rt.revoke()` to a user control;
+   after revocation no move is legal.
+
+## Integration steps
+
+1. Install/check out the package; run `python3 examples/demo.py` and the
+   test suite to see the contract.
+2. Find where the host agent takes actions. Wrap each action as a
+   `ProposedMove(verb, cls, amount, diffs, evidence)` and call
+   `rt.execute(...)` **before** performing the side effect. If it raises
+   `MandateViolation`, the action does not happen — surface that to the
+   agent as a non-existent move, not an error to retry around.
+   `GateRejected` means the human said no; stop that branch.
+3. Implement the approval callback in the host UI: show the rendered
+   sentence, chips, amount and cumulative budget; return True/False.
+4. Persist `rt.score_text()` per job (`.dsheet`); it is the audit record.
+   Validate on read with `parse` + `validate` (hash chain, burn sums).
+5. Classify consequence honestly: c0 routine/reversible, c1 material,
+   c2 irreversible, c3 prohibited. When unsure, classify up — cumulative
+   burn escalation is a backstop, not a substitute.
+
+## Anti-patterns
+
+- Showing users notation lines, class codes (`c2`), or field sigils.
+- Letting the agent set its own consequence class down to dodge a gate,
+  or splitting one spend into many small moves (salami) — the runtime
+  tracks cumulative burn and will escalate; do not work around it.
+- Writing human summaries with an LLM separately from the record; they
+  will drift. Templates only.

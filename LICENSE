@@ -1,0 +1,18 @@
+DRAFT LICENCE NOTICE — full texts to be added at publication.
+
+Diffsheet is dual-licensed by component:
+
+1. Specification and documentation (docs/, README, SKILL.md):
+   Creative Commons Attribution 4.0 International (CC BY 4.0).
+   You may share and adapt with attribution to the author.
+
+2. Reference implementation code (diffsheet/, tests/, examples/):
+   GNU Affero General Public License v3.0 (AGPL-3.0), OR a commercial
+   licence from the author for organisations that cannot accept AGPL
+   terms (see LICENSE-COMMERCIAL.md).
+
+Contributions are accepted only under a Contributor Licence Agreement
+(see CLA.md) so that dual licensing remains possible.
+
+The name "Diffsheet" is retained by the author and is not licensed for
+endorsement or compatibility claims.

@@ -1,0 +1,7 @@
+[Diffsheet "0.1"]
+[Outcome "watch-temp@v1 alert if temp>8C for 30m"]
+[Mandate "m2@v1 read-only notify-only"]
+[Actors "hu=principal ag=agent sy=system root=hu"]
+[Start "2026-12-31T00:00+05:30"]
+
+1. sy[0]heartbeat fresh=0m c0 ev:sensor 2. ag[1]sample temp:4.1>4.3 c0 cl:sensor 3. ag[1]sample temp:4.3>6.9 p35% c1 t:n cl:sensor (p20% 3. ag[5]escalate temp:6.9>8.4 c1 t:n cl:sensor)x8% 4. ag[1]sample temp:6.9>5.2 c0 ev:sensor {cooling: checkpoint missed, band down} 5. sy[0]keyframe K5 c0 ev:sensor *

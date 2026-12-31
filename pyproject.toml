@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "diffsheet"
+version = "0.1.0"
+description = "A chess-like scoresheet and rulebook for supervising AI agents"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "AGPL-3.0-or-commercial; docs CC-BY-4.0 (draft)" }
+authors = [{ name = "Sunil Gowthem Kamaraj" }]
+keywords = ["ai-agents", "human-in-the-loop", "audit", "notation"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[tool.setuptools]
+packages = ["diffsheet"]

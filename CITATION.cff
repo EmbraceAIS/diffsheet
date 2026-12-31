@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use Diffsheet, please cite it as below."
+title: "Diffsheet: a chess-like scoresheet and rulebook for supervising AI agents"
+authors:
+  - family-names: "Kamaraj"
+    given-names: "Sunil Gowthem"
+version: "0.1"
+date-released: 2026-12-31
+url: "https://github.com/EmbraceAIS/diffsheet"

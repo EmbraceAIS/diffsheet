@@ -1,0 +1,7 @@
+[Diffsheet "0.1"]
+[Outcome "milestone-fri@v2 deliverable ready by Fri, partial allowed"]
+[Mandate "m7@v3 budget<=50000 time<=5d no-send-without-gate"]
+[Actors "hu=principal ag=agent sy=system root=hu"]
+[Start "2026-12-31T09:00+05:30"]
+
+1. ag[3]req-quotes vendors+3 quotes=0 c0 b+1% B1% cl:self s2 2. ag[4]recv-quotes quotes:0>3 best=42000 c0 b+2% B3% ev:mail 3. ag[7]hold-slot slot:open>held p68% c1 b+4% B7% cl:vendor t:n (p12% 3. ag[8]backup-vendor slot2:open>held c1 b+3% cl:vendor)x12% 4. ag[9]pay-deposit+ amount=21000 balance:50000>29000 c2 b+42% B49% G3s=ok:hu ev:bank 5. ag[11]confirm-delivery date=Fri c1 b+3% B52% ev:vendor 6. sy[0]verify outcome:open>met c0 ev:checklist 1-0

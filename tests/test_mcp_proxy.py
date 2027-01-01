@@ -35,6 +35,7 @@ def write_config(**overrides) -> str:
     cfg["upstreams"][0]["args"] = [os.path.join(ROOT, "examples", "mock_suppliers.py")]
     cfg["approval"]["port"] = overrides.pop("port", 0)
     cfg["approval"]["mode"] = overrides.pop("mode", "web")
+    cfg["session_dir"] = overrides.pop("session_dir", tempfile.mkdtemp(prefix="diffsheet-session-"))
     cfg.update(overrides)
     fd, path = tempfile.mkstemp(prefix="diffsheet-test-", suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as fh:

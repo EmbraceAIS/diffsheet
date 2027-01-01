@@ -2,9 +2,12 @@
 
 JSON is used because the library supports Python 3.10 (tomllib is 3.11+)
 and JSON is what MCP clients already use for server launch configs.
+Secrets never belong in this file: HTTP auth is named by environment
+variable, and stdio secrets use env_from.
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -13,7 +16,10 @@ from dataclasses import dataclass, field
 from .notation import IDENT_RE
 from .runtime import Mandate, VerbSpec
 
-TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9._*?-]{1,128}$")
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+SECRETISH = re.compile(r"(token|secret|password|authorization|api[_-]?key)",
+                       re.I)
 
 
 def tool_to_verb(tool_name: str) -> str:
@@ -46,15 +52,22 @@ class ToolPolicy:
     amount_arg: str | None = None
     evidence: tuple[str, str] | None = None
     diffs_from: tuple[str, ...] = ()
+    force_gate: bool = False
+    listed: bool = True
 
 
 @dataclass
 class UpstreamSpec:
     name: str
-    command: str
+    command: str | None = None
     args: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
+    env_from: dict[str, str] = field(default_factory=dict)
     cwd: str | None = None
+    url: str | None = None
+    transport: str = "stdio"
+    bearer_env: str | None = None
+    headers_env: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -75,6 +88,7 @@ class ProxyConfig:
     base_dir: str
     prefix_tools: bool = False
     signing_keys: dict | str | None = None
+    session_dir: str | None = None
 
 
 def _require(cond: bool, message: str) -> None:
@@ -115,11 +129,12 @@ def _parse_verbs(raw) -> dict | None:
 
 def _parse_tool_policy(tool: str, raw) -> ToolPolicy:
     _require(TOOL_NAME_RE.match(tool) is not None,
-             f"tool name {tool!r} is not a valid MCP tool name")
+             f"tool name {tool!r} is not a valid MCP tool name or pattern")
     if raw is None:
         raw = {}
     _require(isinstance(raw, dict), f"tools.{tool} must be an object")
-    verb = raw.get("verb") or tool_to_verb(tool)
+    fallback = tool.replace("*", "x").replace("?", "x")
+    verb = raw.get("verb") or tool_to_verb(fallback)
     _require(isinstance(verb, str) and IDENT_RE.match(verb),
              f"tools.{tool}.verb must be a notation ident")
     amount = raw.get("amount")
@@ -145,8 +160,44 @@ def _parse_tool_policy(tool: str, raw) -> ToolPolicy:
     _require(isinstance(diffs_from, list)
              and all(isinstance(x, str) for x in diffs_from),
              f"tools.{tool}.diffs_from must be a list of argument names")
+    force_gate = bool(raw.get("gate", False))
     return ToolPolicy(verb=verb, amount=amount, amount_arg=amount_arg,
-                      evidence=ev, diffs_from=tuple(diffs_from))
+                      evidence=ev, diffs_from=tuple(diffs_from),
+                      force_gate=force_gate, listed=True)
+
+
+def match_tool_policy(name: str, tools: dict[str, ToolPolicy]) -> ToolPolicy:
+    if name in tools:
+        return tools[name]
+    best = None
+    best_len = -1
+    for pattern, policy in tools.items():
+        if any(ch in pattern for ch in "*?") and fnmatch.fnmatch(name, pattern):
+            if len(pattern) > best_len:
+                best = policy
+                best_len = len(pattern)
+    if best is not None:
+        return best
+    return ToolPolicy(verb=tool_to_verb(name), force_gate=True, listed=False)
+
+
+def _parse_env_map(name: str, raw, *, values_are_env_names: bool) -> dict:
+    if raw is None:
+        return {}
+    _require(isinstance(raw, dict), f"{name} must be an object")
+    out = {}
+    for key, value in raw.items():
+        _require(isinstance(key, str) and key, f"{name} keys must be strings")
+        _require(isinstance(value, str), f"{name}.{key} must be a string")
+        if values_are_env_names:
+            _require(ENV_NAME_RE.match(value) is not None,
+                     f"{name}.{key} must name an environment variable")
+        elif SECRETISH.search(key):
+            raise ValueError(
+                f"{name}.{key} looks like a secret; put the value in the "
+                f"environment and reference it from env_from or headers_env")
+        out[key] = value
+    return out
 
 
 def load_config(path: str) -> ProxyConfig:
@@ -181,18 +232,41 @@ def load_config(path: str) -> ProxyConfig:
     for i, item in enumerate(upstreams_raw):
         _require(isinstance(item, dict), f"upstreams[{i}] must be an object")
         name = item.get("name") or f"upstream{i+1}"
-        command = item.get("command")
         _require(isinstance(name, str) and name, f"upstreams[{i}].name required")
+        url = item.get("url")
+        command = item.get("command")
+        if url:
+            _require(isinstance(url, str) and url.startswith(("http://", "https://")),
+                     f"upstreams[{i}].url must be an http(s) URL")
+            transport = item.get("transport") or "auto"
+            _require(transport in ("auto", "streamable-http", "http",
+                                   "sse", "http+sse", "legacy-sse"),
+                     f"upstreams[{i}].transport is not supported")
+            bearer_env = item.get("bearer_env")
+            if bearer_env is not None:
+                _require(isinstance(bearer_env, str) and ENV_NAME_RE.match(bearer_env),
+                         f"upstreams[{i}].bearer_env must be an env var name")
+            headers_env = _parse_env_map(f"upstreams[{i}].headers_env",
+                                         item.get("headers_env"),
+                                         values_are_env_names=True)
+            if item.get("headers"):
+                raise ValueError(
+                    f"upstreams[{i}].headers is not allowed; use headers_env "
+                    "so tokens stay out of the config file")
+            upstreams.append(UpstreamSpec(
+                name=name, url=url, transport=transport,
+                bearer_env=bearer_env, headers_env=headers_env))
+            continue
         _require(isinstance(command, str) and command,
-                 f"upstreams[{i}].command required")
+                 f"upstreams[{i}] needs command (stdio) or url (HTTP)")
         args = item.get("args") or []
         _require(isinstance(args, list) and all(isinstance(a, str) for a in args),
                  f"upstreams[{i}].args must be a list of strings")
-        env = item.get("env") or {}
-        _require(isinstance(env, dict)
-                 and all(isinstance(k, str) and isinstance(v, str)
-                         for k, v in env.items()),
-                 f"upstreams[{i}].env must be a string map")
+        env = _parse_env_map(f"upstreams[{i}].env", item.get("env"),
+                             values_are_env_names=False)
+        env_from = _parse_env_map(f"upstreams[{i}].env_from",
+                                  item.get("env_from"),
+                                  values_are_env_names=True)
         cwd = item.get("cwd")
         if cwd is not None:
             _require(isinstance(cwd, str), f"upstreams[{i}].cwd must be a string")
@@ -208,7 +282,9 @@ def load_config(path: str) -> ProxyConfig:
             else:
                 resolved_args.append(arg)
         upstreams.append(UpstreamSpec(name=name, command=command,
-                                      args=resolved_args, env=env, cwd=cwd))
+                                      args=resolved_args, env=env,
+                                      env_from=env_from, cwd=cwd,
+                                      transport="stdio"))
 
     tools_raw = raw.get("tools") or {}
     _require(isinstance(tools_raw, dict), "tools must be an object")
@@ -231,6 +307,16 @@ def load_config(path: str) -> ProxyConfig:
         _require(isinstance(signing, (str, dict)),
                  "signing_keys must be a string or object")
 
+    session_dir = raw.get("session_dir")
+    if session_dir is None:
+        stem = os.path.splitext(os.path.basename(path))[0]
+        session_dir = os.path.join(base_dir, ".diffsheet", stem)
+    else:
+        _require(isinstance(session_dir, str) and session_dir,
+                 "session_dir must be a string")
+        if not os.path.isabs(session_dir):
+            session_dir = os.path.join(base_dir, session_dir)
+
     return ProxyConfig(
         outcome=outcome,
         mandate=mandate,
@@ -239,6 +325,7 @@ def load_config(path: str) -> ProxyConfig:
         approval=ApprovalSpec(mode=mode, host=host, port=port),
         path=path,
         base_dir=base_dir,
-        prefix_tools=bool(raw.get("prefix_tools", len(upstreams) > 1)),
+        prefix_tools=bool(raw.get("prefix_tools", False)),
         signing_keys=signing,
+        session_dir=session_dir,
     )

@@ -40,6 +40,7 @@ def write_runtime_config(port: int, approval_mode: str) -> str:
     ]
     cfg["approval"]["mode"] = approval_mode
     cfg["approval"]["port"] = port
+    cfg["session_dir"] = tempfile.mkdtemp(prefix="diffsheet-session-")
     fd, path = tempfile.mkstemp(prefix="diffsheet-purchase-", suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         json.dump(cfg, fh, indent=2)

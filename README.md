@@ -4,9 +4,9 @@
 
 A chess-like scoresheet and rulebook for supervising AI agents — agents work silently inside limits you set, and only interrupt you when it truly matters.
 
-> Status: v0.3 draft (spec v0.5, notation v0.2). Not yet on PyPI — install from source for now.
-> Validation so far is synthetic (see Known gaps). Nothing here is a
-> hardened security boundary.
+> Status: Diffsheet Classic 0.2.0 draft (spec v0.5, notation v0.2).
+> Not published to PyPI. Validation so far is synthetic (see Known gaps).
+> Nothing here is a hardened security boundary.
 
 ## The problem
 
@@ -59,18 +59,82 @@ Diffsheet record (machine/audit layer, hash-chained):
 1. ag[3]req-quotes vendors+3 amount=500 c0 b+1% B1% cl:self sig:9f462babfee972f64032cf7e6a6b5b22 ^becb5088d6ef979f9c0099d7a8bdf83a 1=ok sig:a6e12374e4eb1a6339a333fc7675dda3 ^2edb84d32fcff98b04ee082bd8690e34 2. ag[4]recv-quotes quotes:0>3 best=46000 amount=1000 c0 fx:mail b+2% B3% ev:mail sig:c9139d644a71a32b1ac2de38bd816123 ^9be2d1837211c27546337c7bfa6463bd 2=ok sig:8a38d20f021f93aa8d6a7e41c6c624d4 ^4e7a9486a85611aae367a2ee35239cf8 3. ag[7]hold-slot slot:open>held amount=2000 c1 fx:vendor b+4% B7% p68% cl:vendor sig:0124f9c45ce7b6e37dfa09bca09b12e9 ^ceb6fcb07b76c4c3faf4b6efc7f4b64b 3=ok sig:62ea7f79aac0a781daea7bd5c6b24313 ^f130ebd3416a9a9bfc0c31db773f2478 4. ag[9]pay-deposit+ amount=21000 c2 claim:c0 fx:bank b+42% B49% G3s=ok:hu ev:bank sig:27d8aecf6c6e01d27200641634e1f5f1 ^b0cea775536deed50d9195c7b68d0cd0 4=ok sig:cb6461c5558d6dc5842884096f2323f8 ^705e2f6530ed3a3fc9c8f0971f19acf4 5. ag[11]confirm-delivery date=Fri amount=1500 c1 fx:vendor b+3% B52% ev:vendor sig:38ecb7442da7f2dbccd440987665202d ^b6a50188de35670040d3996c58d29221 5=ok sig:542d10e217b4fed898a5559361595740 ^ced437e1e37d3ec0a8164269c4802916 1-0 ^a251147c4a3e862e4c81c6f65bb452aa
 ```
 
-## Quickstart (builder)
+## 5-minute quickstart (Classic)
 
-Not yet on PyPI. Clone and run:
+Diffsheet Classic is an MCP server that sits between an agent and its
+real MCP servers. Small teams point Claude Desktop or Cursor at
+Diffsheet; Diffsheet talks to the upstream tools.
 
 ```bash
 git clone https://github.com/EmbraceAIS/diffsheet
 cd diffsheet
+python3 -m pip install .
+# or, from a built wheel: python3 -m pip install dist/diffsheet-0.2.0-*.whl
+```
+
+1. Copy `examples/purchase.json` and point `upstreams` at your servers
+   (stdio `command`/`args`, or `url` for Streamable HTTP). Put tokens in
+   the environment, never in the file:
+
+```json
+{
+  "name": "remote",
+  "url": "https://mcp.example.com/mcp",
+  "transport": "streamable-http",
+  "bearer_env": "MY_MCP_TOKEN"
+}
+```
+
+2. List every tool you are willing to treat as routine under `tools`.
+   Anything not listed asks a human. Wildcards such as `list_*` work.
+
+3. Start a local check:
+
+```bash
+python3 examples/purchase_demo.py
+```
+
+Open the URL it prints. Routine quotes pass silently. The ₹46,000
+payment waits on that page.
+
+4. Connect the client. Use absolute paths.
+
+Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "diffsheet": {
+      "command": "diffsheet",
+      "args": ["--config", "/absolute/path/to/purchase.json"]
+    }
+  }
+}
+```
+
+Cursor (`.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "diffsheet": {
+      "command": "diffsheet",
+      "args": ["--config", "/absolute/path/to/purchase.json"]
+    }
+  }
+}
+```
+
+If `diffsheet` is not on the GUI app's PATH, use
+`"command": "python3"` and `"args": ["-m", "diffsheet", "--config", "..."]`.
+Restart the client. The approval page stays on `127.0.0.1`.
+
+Also useful:
+
+```bash
 python3 -m unittest discover -s tests
-python3 examples/purchase_demo.py       # MCP proxy + real approval screen
-python3 examples/token_compare.py       # measured token comparison
-python3 examples/demo.py                # in-process library walkthrough
-python3 examples/blood_validator.py examples/transactional.dsheet
+python3 examples/token_compare.py
+python3 examples/demo.py
 ```
 
 `purchase_demo.py` starts a mock suppliers MCP server, puts the Diffsheet
@@ -101,11 +165,28 @@ over-budget calls return a clear refusal and never reach the upstream.
 A gated call waits on the approval screen. After the upstream returns,
 the proxy records `N=ok` or `N=fail:reason`.
 
-The core library and the MCP proxy are standard-library only. MCP stdio
-is newline-delimited JSON-RPC, which Python can speak without an SDK.
-`pip install diffsheet[mcp]` is provided as a stable extra name and
-currently installs no extra packages. `pip install diffsheet[tokens]`
-adds `tiktoken` for the comparison script.
+The core library and Classic MCP proxy are standard-library only:
+stdio, Streamable HTTP, and legacy HTTP+SSE. No MCP SDK is required.
+`pip install diffsheet[mcp]` is a stable extra name and currently
+installs no extra packages. `pip install diffsheet[tokens]` adds
+`tiktoken` for the comparison script.
+
+Remote example:
+
+```json
+{
+  "name": "remote",
+  "url": "https://mcp.example.com/mcp",
+  "transport": "auto",
+  "bearer_env": "MY_MCP_TOKEN",
+  "headers_env": {"X-Api-Key": "MY_MCP_API_KEY"}
+}
+```
+
+`transport` may be `auto`, `streamable-http`, or `sse`. Inline
+`headers` with secret values are rejected. Session files land in
+`session_dir` (default `.diffsheet/<config-stem>/` next to the config)
+and a restart resumes spent budget and the hash chain.
 
 Config shape:
 
@@ -133,9 +214,9 @@ Config shape:
 ```
 
 `amount_arg` names the tool argument that spends budget. `verbs` is the
-host registry: class and effects are not taken from the agent. Unlisted
-tools map to a kebab-case verb and, if unregistered, default to c2 and
-gate.
+host registry: class and effects are not taken from the agent. Tools
+not mentioned in `tools` (exact name or wildcard) are gated by default
+and ask a human before the upstream is called.
 
 ### Connect Claude Desktop or Cursor
 
@@ -379,11 +460,18 @@ section is the current measured comparison.
 ## Licence (draft structure)
 
 Spec/docs under **CC BY 4.0** (cite and build freely). Reference code under
-**AGPL-3.0**, with a commercial dual licence available for organisations
-that cannot accept AGPL terms. Contributions require a CLA so dual
-licensing stays possible. See `LICENSE*` files — draft notices, full texts
-to be added at publication. The Diffsheet name is retained by the author;
-compatibility claims should not imply endorsement.
+**AGPL-3.0**, with a commercial dual licence for organisations that cannot
+accept AGPL terms. Contributions require a CLA so dual licensing stays
+possible. See `LICENSE*` files.
+
+**Legally unclear, not decided here:** `LICENSE` and
+`LICENSE-COMMERCIAL.md` are still draft notices. The full AGPL-3.0 and
+CC BY 4.0 texts are not yet in the repo. `LICENSE-COMMERCIAL.md` says no
+commercial licence is offered until the first public release. PyPI
+classifiers therefore do not claim an OSI-approved licence. Do not treat
+this tree as a finished public licence grant until those texts land.
+The Diffsheet name is retained by the author; compatibility claims
+should not imply endorsement.
 
 ## Authorship and history
 

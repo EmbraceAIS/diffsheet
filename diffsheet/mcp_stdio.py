@@ -162,3 +162,76 @@ class StdioEndpoint:
                 raise RuntimeError(
                     f"{method} failed: {err.get('message', err)}")
             return msg.get("result") or {}
+
+
+class StdioClient:
+    """Threaded stdio client that can receive notifications during a call."""
+
+    def __init__(self, reader: BinaryIO, writer: BinaryIO,
+                 on_notification=None):
+        import threading
+        self.reader = reader
+        self.writer = writer
+        self.on_notification = on_notification
+        self._next_id = 1
+        self._pending: dict[Any, dict] = {}
+        self._events: dict[Any, threading.Event] = {}
+        self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._closed = False
+        self._thread = threading.Thread(target=self._read_loop, daemon=True)
+        self._thread.start()
+
+    def send(self, message: dict) -> None:
+        with self._write_lock:
+            write_message(self.writer, message)
+
+    def call(self, method: str, params: dict | None = None,
+             timeout: float = 120.0) -> dict:
+        import threading
+        with self._lock:
+            req_id = self._next_id
+            self._next_id += 1
+            done = threading.Event()
+            self._events[req_id] = done
+        self.send(request(req_id, method, params))
+        if not done.wait(timeout=timeout):
+            raise TimeoutError(f"timeout waiting for {method}")
+        with self._lock:
+            msg = self._pending.pop(req_id, None)
+            self._events.pop(req_id, None)
+        if msg is None:
+            raise ConnectionError(f"no response for {method}")
+        if "error" in msg:
+            err = msg["error"]
+            raise RuntimeError(f"{method} failed: {err.get('message', err)}")
+        return msg.get("result") or {}
+
+    def cancel(self, req_id: Any, reason: str = "cancelled") -> None:
+        self.send(notification("notifications/cancelled",
+                               {"requestId": req_id, "reason": reason}))
+
+    def _read_loop(self) -> None:
+        while not self._closed:
+            try:
+                msg = read_message(self.reader)
+            except Exception:
+                break
+            if msg is None:
+                break
+            if "method" in msg and "id" not in msg:
+                if self.on_notification:
+                    try:
+                        self.on_notification(msg)
+                    except Exception:
+                        pass
+                continue
+            msg_id = msg.get("id")
+            with self._lock:
+                self._pending[msg_id] = msg
+                done = self._events.get(msg_id)
+            if done:
+                done.set()
+
+    def close(self) -> None:
+        self._closed = True

@@ -10,7 +10,7 @@ from .render import Chip, RenderedMove, render_move, render_score
 from .runtime import (GateRejected, GateRequest, Mandate, MandateViolation,
                       ProposedMove, Revoked, Runtime, VerbSpec)
 
-__version__ = "0.3.0"
+__version__ = "0.2.0"
 __all__ = ["Move", "NotationError", "Score", "compact_hash", "parse", "rehash",
            "serialise", "sign_move", "sign_score", "validate",
            "verify_signatures",

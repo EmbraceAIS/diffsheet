@@ -177,7 +177,11 @@ def handle(msg: dict) -> dict | None:
         version = negotiate_protocol(params.get("protocolVersion"))
         return result(msg_id, {
             "protocolVersion": version,
-            "capabilities": {"tools": {}},
+            "capabilities": {
+                "tools": {"listChanged": True},
+                "resources": {"listChanged": True},
+                "prompts": {"listChanged": True},
+            },
             "serverInfo": {"name": "mock-suppliers", "version": "0.1.0"},
         })
     if method == "ping":
@@ -189,6 +193,35 @@ def handle(msg: dict) -> dict | None:
         if not isinstance(name, str):
             return error(msg_id, INVALID_PARAMS, "tools/call needs name")
         return result(msg_id, call_tool(name, params.get("arguments") or {}))
+    if method == "resources/list":
+        return result(msg_id, {"resources": [{
+            "uri": "memo://catalog",
+            "name": "catalog",
+            "mimeType": "text/plain",
+        }]})
+    if method == "resources/read":
+        if params.get("uri") != "memo://catalog":
+            return error(msg_id, INVALID_PARAMS, "unknown resource")
+        return result(msg_id, {"contents": [{
+            "uri": "memo://catalog",
+            "mimeType": "text/plain",
+            "text": "northwind, contoso, fabrikam",
+        }]})
+    if method == "resources/templates/list":
+        return result(msg_id, {"resourceTemplates": []})
+    if method == "prompts/list":
+        return result(msg_id, {"prompts": [{
+            "name": "buy-equipment",
+            "description": "Ask for equipment quotes under budget.",
+        }]})
+    if method == "prompts/get":
+        if params.get("name") != "buy-equipment":
+            return error(msg_id, INVALID_PARAMS, "unknown prompt")
+        return result(msg_id, {"messages": [{
+            "role": "user",
+            "content": {"type": "text",
+                        "text": "Book equipment under 50000."},
+        }]})
     return error(msg_id, METHOD_NOT_FOUND, f"method not found: {method}")
 
 

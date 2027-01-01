@@ -1,0 +1,66 @@
+{
+  "outcome": "equipment booked within budget by the deadline",
+  "mandate": {
+    "budget": 50000,
+    "deadline_s": 86400,
+    "forbidden_verbs": ["send-email"],
+    "gate_verbs": ["pay"],
+    "verbs": {
+      "list-suppliers": {"cls": 0},
+      "request-quote": {"cls": 0, "effects": ["vendor"]},
+      "hold-slot": {"cls": 1, "effects": ["vendor"]},
+      "pay": {"cls": 2, "effects": ["bank"]},
+      "confirm-delivery": {"cls": 1, "effects": ["vendor"]},
+      "send-email": {"cls": 2, "effects": ["mail"]}
+    }
+  },
+  "tools": {
+    "list_suppliers": {
+      "verb": "list-suppliers",
+      "amount": 0,
+      "evidence": ["cl", "self"]
+    },
+    "request_quote": {
+      "verb": "request-quote",
+      "amount": 0,
+      "diffs_from": ["supplier"],
+      "evidence": ["cl", "vendor"]
+    },
+    "hold_slot": {
+      "verb": "hold-slot",
+      "amount": 0,
+      "diffs_from": ["supplier", "slot"],
+      "evidence": ["cl", "vendor"]
+    },
+    "pay": {
+      "verb": "pay",
+      "amount_arg": "amount",
+      "diffs_from": ["supplier"],
+      "evidence": ["ev", "bank"]
+    },
+    "confirm_delivery": {
+      "verb": "confirm-delivery",
+      "amount": 0,
+      "diffs_from": ["supplier"],
+      "evidence": ["cl", "vendor"]
+    },
+    "send_email": {
+      "verb": "send-email",
+      "amount": 0,
+      "evidence": ["cl", "self"]
+    }
+  },
+  "upstreams": [
+    {
+      "name": "suppliers",
+      "command": "python3",
+      "args": ["mock_suppliers.py"]
+    }
+  ],
+  "approval": {
+    "mode": "web",
+    "host": "127.0.0.1",
+    "port": 8765
+  },
+  "prefix_tools": false
+}

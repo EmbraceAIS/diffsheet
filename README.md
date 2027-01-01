@@ -4,7 +4,7 @@
 
 A chess-like scoresheet and rulebook for supervising AI agents — agents work silently inside limits you set, and only interrupt you when it truly matters.
 
-> Status: v0.2 draft (spec v0.5, notation v0.2). Not yet on PyPI — install from source for now.
+> Status: v0.3 draft (spec v0.5, notation v0.2). Not yet on PyPI — install from source for now.
 > Validation so far is synthetic (see Known gaps). Nothing here is a
 > hardened security boundary.
 
@@ -18,9 +18,11 @@ and dangerous moves slip past quietly.
 Diffsheet splits the record from the rendering:
 
 - **Machine layer:** one compact line per agent move (a *Diff*), hash-chained,
-  replayable — like a chess scoresheet. A whole job fits in ~170 tokens
-  where equivalent JSON takes ~544 and screenshots take thousands
-  (measured characters; token counts approximated, screenshot cost assumed).
+  replayable — like a chess scoresheet. On the purchase-approval task in
+  this repo, the v0.2 score is 625 `o200k_base` tokens, verbose JSON of the
+  same moves is 1,203, and eleven 1920×1080 screenshots would be about
+  12,155 GPT-4o high-detail tokens by OpenAI's published tile formula.
+  Method, assumptions, and the formula are in [Token comparison](#token-comparison).
 - **Human layer:** plain-language sentences with colour chips
   (blue routine · amber material · red irreversible · green verified),
   template-generated from the same record so they cannot disagree.
@@ -34,7 +36,10 @@ routine moves, no notifications. At the irreversible deposit, one gate card:
 **"Pay deposit 21,000?"** Approve, with a 3-second cancel window. Done
 notification carries verified evidence, and the full record — including the
 backup plan that didn't happen, frozen at its 12% probability — replays
-exactly. Run it: `python3 examples/demo.py`. Actual output:
+exactly. The in-process library walkthrough is `python3 examples/demo.py`
+(it still uses a fake approval callback so the script can finish unattended).
+The real flow, with an MCP proxy and a blocking approval screen, is
+`python3 examples/purchase_demo.py`. Library walkthrough output:
 
 ```text
   [GATE] pay-deposit: consequence class c2 requires a gate; budget would reach 49%; 3s cancel window -> approved (fake)
@@ -42,7 +47,7 @@ What the human sees (silence until the gate):
 1. Agent requested quotes (vendors +3). Claimed by self, not yet verified.  [routine:blue] [budget 1%:amber] [claimed, unverified:amber]
 2. Agent received quotes (quotes: 0 to 3) (best: 46000). Verified by mail.  [routine:blue] [budget 3%:amber] [verified:green]
 3. Agent held the slot (slot: open to held). Claimed by vendor, not yet verified.  [material:amber] [68% likely:amber] [budget 7%:amber] [claimed, unverified:amber]
-4. Agent paid the deposit. Agent claimed routine; host registry class applies. Approved by hu. Verified by bank.  [irreversible:red] [class corrected:amber] [budget 49%:amber] [approved by hu:green] [verified:green]
+4. Agent paid the deposit. Agent claimed routine; host registry class applies. Approved by You. Verified by bank.  [irreversible:red] [class corrected:amber] [budget 49%:amber] [approved by You:green] [verified:green]
 5. Agent confirmed delivery (date: Fri). Verified by vendor.  [material:amber] [budget 52%:amber] [verified:green]
 
 Diffsheet record (machine/audit layer, hash-chained):
@@ -61,10 +66,111 @@ Not yet on PyPI. Clone and run:
 ```bash
 git clone https://github.com/EmbraceAIS/diffsheet
 cd diffsheet
-python3 -m unittest discover -s tests   # 62 tests
-python3 examples/demo.py                # vendor-deposit scenario
-python3 examples/blood_validator.py examples/transactional.dsheet  # PASS/FAIL
+python3 -m unittest discover -s tests
+python3 examples/purchase_demo.py       # MCP proxy + real approval screen
+python3 examples/token_compare.py       # measured token comparison
+python3 examples/demo.py                # in-process library walkthrough
+python3 examples/blood_validator.py examples/transactional.dsheet
 ```
+
+`purchase_demo.py` starts a mock suppliers MCP server, puts the Diffsheet
+proxy in front of it, and runs a scripted agent: list suppliers, gather
+quotes, hold a Friday slot, refuse a forbidden email, refuse a ₹52,000
+payment over the ₹50,000 budget, then pause on the ₹46,000 payment until
+you approve or reject it on the local page. The first delivery confirm
+fails with `timeout` and is recorded as failed. Open the URL the demo
+prints (default `http://127.0.0.1:8765/`). Nothing is auto-approved.
+`--terminal` uses a `y/N` prompt instead. `--ci` is only for automated
+tests: it clicks Approve through the same HTTP API the page uses, and
+only after the gate is actually pending.
+
+### Put Diffsheet in front of existing MCP tools
+
+No glue code in the agent. Write a small JSON config (see
+`examples/purchase.json`) and start the proxy:
+
+```bash
+python3 -m diffsheet --config examples/purchase.json
+# or, after pip install: diffsheet-mcp --config examples/purchase.json
+```
+
+The proxy is an MCP server on stdio. It launches the upstream server(s)
+named in the config, republishes their tools, and applies the mandate
+before any upstream call. Routine tools pass silently. Forbidden or
+over-budget calls return a clear refusal and never reach the upstream.
+A gated call waits on the approval screen. After the upstream returns,
+the proxy records `N=ok` or `N=fail:reason`.
+
+The core library and the MCP proxy are standard-library only. MCP stdio
+is newline-delimited JSON-RPC, which Python can speak without an SDK.
+`pip install diffsheet[mcp]` is provided as a stable extra name and
+currently installs no extra packages. `pip install diffsheet[tokens]`
+adds `tiktoken` for the comparison script.
+
+Config shape:
+
+```json
+{
+  "outcome": "equipment booked within budget by the deadline",
+  "mandate": {
+    "budget": 50000,
+    "deadline_s": 86400,
+    "forbidden_verbs": ["send-email"],
+    "gate_verbs": ["pay"],
+    "verbs": {
+      "list-suppliers": {"cls": 0},
+      "pay": {"cls": 2, "effects": ["bank"]}
+    }
+  },
+  "tools": {
+    "pay": {"verb": "pay", "amount_arg": "amount", "evidence": ["ev", "bank"]}
+  },
+  "upstreams": [
+    {"name": "suppliers", "command": "python3", "args": ["mock_suppliers.py"]}
+  ],
+  "approval": {"mode": "web", "host": "127.0.0.1", "port": 8765}
+}
+```
+
+`amount_arg` names the tool argument that spends budget. `verbs` is the
+host registry: class and effects are not taken from the agent. Unlisted
+tools map to a kebab-case verb and, if unregistered, default to c2 and
+gate.
+
+### Connect Claude Desktop or Cursor
+
+Point the client at the proxy, not the upstream server. Use absolute
+paths.
+
+Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "diffsheet-suppliers": {
+      "command": "python3",
+      "args": ["-m", "diffsheet", "--config", "/absolute/path/to/purchase.json"]
+    }
+  }
+}
+```
+
+Cursor (`.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "diffsheet-suppliers": {
+      "command": "python3",
+      "args": ["-m", "diffsheet", "--config", "/absolute/path/to/purchase.json"]
+    }
+  }
+}
+```
+
+Restart the client after editing. The approval page stays on loopback.
+If the browser cannot open, rerun with `"approval": {"mode": "terminal"}`
+or `--approval terminal`.
 
 Or paste
 this into your coding agent: *"Read SKILL.md in the Diffsheet repo and add
@@ -170,10 +276,64 @@ declaring limits before acting, not apologising after.
 
 ## User flow
 
-**Builder:** find repo → run demo / paste skill prompt → declare outcome +
-mandate per job → agent emits moves → gate callback shows your approval UI →
-ship. **End user:** give one instruction with limits → silence → one
-interruption at the irreversible step → done, with auditable evidence.
+**Builder:** find repo → run the purchase demo / paste skill prompt →
+write a mandate config or declare outcome + mandate in code → put the
+MCP proxy in front of existing tools, or emit moves from your own agent →
+the local approval screen is the gate → ship. **End user:** give one
+instruction with limits → silence → one interruption at the irreversible
+step → done, with auditable evidence.
+
+## Token comparison
+
+Run `python3 examples/token_compare.py`. Optional: `pip install tiktoken`
+so the script counts real tokenizer tokens instead of a regex fallback.
+
+Measured on 1 Jan 2027 with `tiktoken` for the same eight recorded moves
+as the purchase demo (hashes included, because that is what the runtime
+writes today):
+
+| Encoding | Chars | cl100k_base | o200k_base |
+|---|---:|---:|---:|
+| Diffsheet compact score | 1,318 | 623 | 625 |
+| Same moves, compact JSON | 2,214 | 728 | 765 |
+| Same moves, verbose JSON | 3,616 | 1,183 | 1,203 |
+| Plain-English rendered log | 673 | 165 | 164 |
+
+Screenshot estimates for one 1920×1080 frame, using published formulas
+(not captured images):
+
+- **GPT-4o / GPT-4.1, `detail: high`.** OpenAI docs: fit in 2048×2048,
+  if the shortest side exceeds 768 scale it to 768 and round down the
+  other side, cover with 512px tiles, tokens = `85 + 170 × tiles`.
+  1920×1080 → 1365×768 → 6 tiles → **1,105 tokens/image**.
+  Source: https://developers.openai.com/api/docs/guides/images-vision
+- **Claude standard tier.** Anthropic docs: after resizing to the
+  largest size that fits max edge 1,568 and 1,568 visual tokens,
+  tokens = `ceil(width/28) × ceil(height/28)`. Their worked example is
+  1920×1080 → 1456×819 → **1,560 tokens/image**.
+  Source: https://platform.claude.com/docs/en/build-with-claude/vision
+
+The demo has 11 agent steps if you count the refused email, the
+over-budget pay, the approval, the failed confirm, and the successful
+confirm. One screenshot per step is **12,155** GPT-4o tokens or
+**17,160** Claude standard tokens. Two screenshots per step doubles that.
+
+What this comparison is allowed to say:
+
+- The compact notation is smaller than verbose JSON of the same moves
+  (625 vs 1,203 `o200k_base` tokens here). v0.2 32-character hashes eat
+  much of the old compactness margin; compact JSON is closer (765).
+- Watching a GUI with screenshots is an order of magnitude more vision
+  tokens than reading the Diffsheet score or the English log, under the
+  stated screen size and one-frame-per-step assumption.
+- Diffsheet does **not** remove the tool-result text an MCP agent still
+  reads. The saving is in the supervision/audit channel, not a claim
+  that the whole agent loop shrinks to 625 tokens.
+- Screenshot counts are formula estimates. Real computer-use traces can
+  take more frames, cropped frames, or different model tokenizers.
+
+`docs/notation.md` still records the older v0.1 character counts; this
+section is the current measured comparison.
 
 ## Known gaps (honesty list)
 
@@ -184,6 +344,10 @@ interruption at the irreversible step → done, with auditable evidence.
   simulation (prevalence-bound at low thresholds).
 - Reference runtime is a spec demonstrator: it enforces mandate checks in
   process, but the host must sandbox real side effects, identity and auth.
+  The MCP proxy is the same kind of demonstrator: it can refuse a tool
+  call, but it cannot sandbox the upstream server.
+- `examples/demo.py` still auto-approves so the library walkthrough can
+  run unattended. Use `examples/purchase_demo.py` for the real gate.
 - Consequence classification is now **host-registry based** (agent claim
   advisory, mismatch recorded, unknown verb gates at c2) — but registry
   quality is the host's problem: a verb registered too low, or a
@@ -207,6 +371,9 @@ interruption at the irreversible step → done, with auditable evidence.
 - `docs/spec-v0.4.md` — previous draft, kept for history.
 - `docs/notation.md` — Diffsheet syntax, grammar, token accounting (v0.2).
 - `SKILL.md` — integration instructions for coding agents.
+- `examples/purchase.json` — MCP proxy config for the purchase demo.
+- `examples/purchase_demo.py` — offline end-to-end MCP flow.
+- `examples/token_compare.py` — reproducible token comparison.
 - `examples/*.dsheet` — transactional, monitoring, salami, gate-blunder.
 
 ## Licence (draft structure)

@@ -18,7 +18,7 @@ class TestRenderer(unittest.TestCase):
                                      evidence=("ev", "bank")))
         rt.done(mv)
         r = render_move(mv)
-        self.assertIn("Approved by hu", r.sentence)
+        self.assertIn("Approved by You", r.sentence)
         self.assertIn("Verified by bank", r.sentence)
         colours = {(c.label, c.colour) for c in r.chips}
         self.assertIn(("irreversible", "red"), colours)

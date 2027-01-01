@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "diffsheet"
-version = "0.2.0"
+version = "0.3.0"
 description = "A chess-like scoresheet and rulebook for supervising AI agents"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,6 +16,16 @@ classifiers = [
   "Intended Audience :: Developers",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
+
+[project.optional-dependencies]
+# MCP proxy uses only the standard library (JSON-RPC over stdio).
+# The extra exists so `pip install diffsheet[mcp]` stays a stable install
+# name if an SDK is added later; today it pulls in nothing.
+mcp = []
+tokens = ["tiktoken"]
+
+[project.scripts]
+diffsheet-mcp = "diffsheet.mcp_proxy:main"
 
 [tool.setuptools]
 packages = ["diffsheet"]

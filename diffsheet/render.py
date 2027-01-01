@@ -76,6 +76,9 @@ VERB_PHRASES = {
     "receive-quotes": "received quotes",
     "hold-slot": "held the slot",
     "pay-deposit": "paid the deposit",
+    "pay": "paid",
+    "list-suppliers": "listed suppliers",
+    "request-quote": "requested a quote",
     "confirm-delivery": "confirmed delivery",
     "verify": "verified the outcome",
     "backup-vendor": "lined up the backup vendor",
@@ -160,14 +163,15 @@ def render_move(mv: Move, locale: str = "en",
         chips.append(Chip(tpl["budget"].format(pct=mv.cum_burn), "amber"))
     if mv.gate is not None:
         decision, decider = mv.gate.get("decision"), mv.gate.get("decider")
+        decider_name = names.get(decider, decider) if decider else decider
         if decision == "ok":
-            sentence += tpl["gate_ok"].format(decider=decider)
-            chips.append(Chip(tpl["approved_chip"].format(decider=decider), "green"))
+            sentence += tpl["gate_ok"].format(decider=decider_name)
+            chips.append(Chip(tpl["approved_chip"].format(decider=decider_name), "green"))
         elif decision == "no":
-            sentence += tpl["gate_no"].format(decider=decider)
+            sentence += tpl["gate_no"].format(decider=decider_name)
             chips.append(Chip("rejected", "red"))
         elif decision == "esc":
-            sentence += tpl["gate_esc"].format(decider=decider)
+            sentence += tpl["gate_esc"].format(decider=decider_name)
         else:
             sentence += tpl["gate_pending"]
             chips.append(Chip(tpl["gate_chip"], "red"))

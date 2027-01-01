@@ -35,8 +35,9 @@ never raw notation.
    class (legacy, weaker) — do not ship that for consequential verbs.
 8. **Sign lines when keys exist.** Pass `signing_keys={"ag": key}` to
    `Runtime` (or `sign_score` after the fact); verify persisted scores
-   with `verify_signatures`. HMAC v0.1 is shared-secret authorship, not
-   non-repudiation — do not claim otherwise in UI copy.
+   with `verify_signatures`. HMAC is shared-secret authorship, not
+   non-repudiation — do not claim otherwise in UI copy. Default hash
+   and signature length is 32 hex chars.
 
 ## Integration steps
 
@@ -48,6 +49,10 @@ never raw notation.
    `MandateViolation`, the action does not happen — surface that to the
    agent as a non-existent move, not an error to retry around.
    `GateRejected` means the human said no; stop that branch.
+   **v0.2:** a successful `execute` records the move as *proposed*, not
+   done. Perform the side effect, then call `rt.done(move)` or
+   `rt.fail(move, "reason")`. Do not start the next move until the
+   outcome is reported.
 3. Implement the approval callback in the host UI: show the rendered
    sentence, chips, amount and cumulative budget; return True/False.
 4. Persist `rt.score_text()` per job (`.dsheet`); it is the audit record.

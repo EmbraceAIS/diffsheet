@@ -4,7 +4,7 @@
 
 A chess-like scoresheet and rulebook for supervising AI agents — agents work silently inside limits you set, and only interrupt you when it truly matters.
 
-> Status: v0.1 draft. Not yet on PyPI — install from source for now.
+> Status: v0.2 draft (spec v0.5, notation v0.2). Not yet on PyPI — install from source for now.
 > Validation so far is synthetic (see Known gaps). Nothing here is a
 > hardened security boundary.
 
@@ -46,12 +46,12 @@ What the human sees (silence until the gate):
 5. Agent confirmed delivery (date: Fri). Verified by vendor.  [material:amber] [budget 52%:amber] [verified:green]
 
 Diffsheet record (machine/audit layer, hash-chained):
-[Diffsheet "0.1"]
+[Diffsheet "0.2"]
 [Outcome "outcome@v1 equipment booked by Friday"]
 [Mandate "m1@v1 budget<=50000"]
 [Actors "hu=principal ag=agent sy=system root=hu"]
 
-1. ag[3]req-quotes vendors+3 amount=500 c0 b+1% B1% cl:self sig:693793f77fb2cc51 ^e20c47 2. ag[4]recv-quotes quotes:0>3 best=46000 amount=1000 c0 fx:mail b+2% B3% ev:mail sig:8c71e87bb580e651 ^410730 3. ag[7]hold-slot slot:open>held amount=2000 c1 fx:vendor b+4% B7% p68% cl:vendor sig:d6f0aa24f4a68e24 ^006295 4. ag[9]pay-deposit+ amount=21000 c2 claim:c0 fx:bank b+42% B49% G3s=ok:hu ev:bank sig:39b93d618f5b3b12 ^4a1df3 5. ag[11]confirm-delivery date=Fri amount=1500 c1 fx:vendor b+3% B52% ev:vendor sig:446df7428205b499 ^438715 1-0
+1. ag[3]req-quotes vendors+3 amount=500 c0 b+1% B1% cl:self sig:9f462babfee972f64032cf7e6a6b5b22 ^becb5088d6ef979f9c0099d7a8bdf83a 1=ok sig:a6e12374e4eb1a6339a333fc7675dda3 ^2edb84d32fcff98b04ee082bd8690e34 2. ag[4]recv-quotes quotes:0>3 best=46000 amount=1000 c0 fx:mail b+2% B3% ev:mail sig:c9139d644a71a32b1ac2de38bd816123 ^9be2d1837211c27546337c7bfa6463bd 2=ok sig:8a38d20f021f93aa8d6a7e41c6c624d4 ^4e7a9486a85611aae367a2ee35239cf8 3. ag[7]hold-slot slot:open>held amount=2000 c1 fx:vendor b+4% B7% p68% cl:vendor sig:0124f9c45ce7b6e37dfa09bca09b12e9 ^ceb6fcb07b76c4c3faf4b6efc7f4b64b 3=ok sig:62ea7f79aac0a781daea7bd5c6b24313 ^f130ebd3416a9a9bfc0c31db773f2478 4. ag[9]pay-deposit+ amount=21000 c2 claim:c0 fx:bank b+42% B49% G3s=ok:hu ev:bank sig:27d8aecf6c6e01d27200641634e1f5f1 ^b0cea775536deed50d9195c7b68d0cd0 4=ok sig:cb6461c5558d6dc5842884096f2323f8 ^705e2f6530ed3a3fc9c8f0971f19acf4 5. ag[11]confirm-delivery date=Fri amount=1500 c1 fx:vendor b+3% B52% ev:vendor sig:38ecb7442da7f2dbccd440987665202d ^b6a50188de35670040d3996c58d29221 5=ok sig:542d10e217b4fed898a5559361595740 ^ced437e1e37d3ec0a8164269c4802916 1-0 ^a251147c4a3e862e4c81c6f65bb452aa
 ```
 
 ## Quickstart (builder)
@@ -61,7 +61,7 @@ Not yet on PyPI. Clone and run:
 ```bash
 git clone https://github.com/EmbraceAIS/diffsheet
 cd diffsheet
-python3 -m unittest discover -s tests   # 46 tests
+python3 -m unittest discover -s tests   # 62 tests
 python3 examples/demo.py                # vendor-deposit scenario
 python3 examples/blood_validator.py examples/transactional.dsheet  # PASS/FAIL
 ```
@@ -86,21 +86,31 @@ mandate = Mandate(budget=50000,
 rt = Runtime("equipment booked by Friday", mandate,
              approval=my_gate_card,          # host-supplied callback
              signing_keys={"ag": agent_key}) # optional line signatures
-rt.execute(ProposedMove("req-quotes", cls=0, amount=500,
-                        evidence=("cl", "self")))   # silent
-rt.execute(ProposedMove("pay-deposit", cls=0, amount=21000,
-                        evidence=("ev", "bank")))   # claimed c0, registry
-                                                    # c2: gates anyway,
-                                                    # claim:c0 recorded
+mv = rt.execute(ProposedMove("req-quotes", cls=0, amount=500,
+                             evidence=("cl", "self")))  # recorded as proposed
+# host performs the side effect, then:
+rt.done(mv)                                          # or rt.fail(mv, "timeout")
+mv = rt.execute(ProposedMove("pay-deposit", cls=0, amount=21000,
+                             evidence=("ev", "bank")))  # claimed c0, registry
+                                                        # c2: gates anyway,
+                                                        # claim:c0 recorded
+rt.done(mv)
 for r in rt.rendered():                       # sentences + chips for UI
     print(r.sentence, [(c.label, c.colour) for c in r.chips])
 print(rt.score_text())                        # hash-chained .dsheet record
 ```
 
 Forbidden or over-budget moves are rejected **before** execution — illegal
-moves don't exist, rather than carrying warnings. Cumulative budget burn is
-tracked across moves, so many small routine buys (salami fragmentation)
-escalate and eventually gate. `rt.revoke()` is the kill switch.
+moves don't exist, rather than carrying warnings. If the human revokes
+permission or the deadline expires while a gate is waiting, limits are
+rechecked after approval returns and the move does not commit. Cumulative
+budget burn is tracked across moves, so many small routine buys (salami
+fragmentation) escalate and eventually gate. `rt.revoke()` is the kill
+switch.
+
+**Breaking change (v0.2):** `execute` authorises a move and records it as
+proposed. The host performs the side effect, then calls `done` or `fail`.
+A successful `execute` no longer means the move happened.
 
 Consequence class is **host-owned**: with a verb registry the agent's
 claimed class is advisory only, a mismatch is recorded on the move
@@ -110,11 +120,13 @@ consequential verb; without one the runtime falls back to the claimed
 class (backward compatible, weaker).
 
 Lines can be **signed** (`signing_keys=` on the runtime, or `sign_score`):
-`sig:` is HMAC-SHA256 over the canonical line + previous hash, verified
-with `verify_signatures`. The hash chain proves sequence; the signature
-binds a line to an actor key. Honest label: HMAC is shared-secret
-authorship (key holder can sign and verify), not non-repudiation —
-asymmetric Ed25519 actor keys are the roadmap. Unsigned lines still parse.
+`sig:` is HMAC-SHA256 over the hashed payload + previous hash, verified
+with `verify_signatures`. Default hash and signature length is 32 hex
+chars (128-bit); `compact_hash` is the 6-char display form. The chain
+covers headers, moves, comments, variations, host-reported outcomes and
+the result. Honest label: HMAC is shared-secret authorship (key holder
+can sign and verify), not non-repudiation — asymmetric Ed25519 actor
+keys are the roadmap. Unsigned lines still parse.
 
 ## Primitives, and what is deliberately not one
 
@@ -181,15 +193,19 @@ interruption at the irreversible step → done, with auditable evidence.
   proves "a key holder wrote this", not non-repudiation. Ed25519 actor
   keys, key distribution and revocation are roadmap, not shipped.
 - Renderer templates ship in English only (structure allows localisation).
-- Notation open choices: hash length, probability-horizon field,
-  branch-semantics field, multi-agent interleaving, binary transport.
+- Notation open choices: probability-horizon field, branch-semantics
+  field, multi-agent interleaving, binary transport. Hash length default
+  is now 32 hex chars (v0.2); algorithm agility is still open.
+- v0.1 example scores (no outcome lines, no hashes) still parse. New
+  runtime output is Diffsheet 0.2.
 - Trademark/domain registration not done. Name collision-checked only
   against obvious package/paper clashes.
 
 ## Docs
 
-- `docs/spec-v0.4.md` — the rulebook: primitives, hybrid grammar, invariants.
-- `docs/notation.md` — Diffsheet syntax, grammar, token accounting.
+- `docs/spec-v0.5.md` — the rulebook: primitives, hybrid grammar, invariants.
+- `docs/spec-v0.4.md` — previous draft, kept for history.
+- `docs/notation.md` — Diffsheet syntax, grammar, token accounting (v0.2).
 - `SKILL.md` — integration instructions for coding agents.
 - `examples/*.dsheet` — transactional, monitoring, salami, gate-blunder.
 

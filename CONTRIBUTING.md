@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for looking. Diffsheet is a v0.1 draft standard plus reference
+Thanks for looking. Diffsheet is a v0.2 draft standard plus reference
 implementation; the most valuable contributions right now are:
 
 - Real-trace evidence: calibration data for probabilities/consequence

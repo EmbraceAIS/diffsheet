@@ -1,0 +1,15 @@
+/// Asks for Email, which the purchase mandate forbids as send-email.
+namespace mail_demo
+
+pub service Email {
+    fn send(body: str) -> bool;
+}
+
+pub fn notify() -> bool needs { Email } {
+    Email.send("no")
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let _ = notify()
+    0
+}

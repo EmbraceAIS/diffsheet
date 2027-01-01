@@ -26,3 +26,41 @@ jobs:
         run: python examples/token_compare.py
       - name: Build package
         run: python -m pip install build && python -m build
+
+  # diffsheet-blood start
+  blood-preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install, build, and test diffsheet-blood
+        working-directory: packages/diffsheet-blood
+        run: npm install && npm test
+      - name: Install Blood 0.0.30
+        run: |
+          set -eu
+          ver=0.0.30
+          host=linux-x86_64
+          tmp=$(mktemp -d)
+          archive="blood-$ver-$host.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v$ver"
+          curl -fsSL "$base/$archive" -o "$tmp/$archive"
+          curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+          ( cd "$tmp" && grep "  $archive\$" SHA256SUMS.txt > archive.sha256 && sha256sum -c archive.sha256 )
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$tmp/$archive" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+      - name: Compile Blood examples and re-run checker with the toolchain
+        working-directory: packages/diffsheet-blood
+        run: |
+          blood --version
+          npm run compile:examples
+          node dist/src/cli.js check examples/purchase-allowed --mandate examples/purchase.mandate.json
+          set +e
+          node dist/src/cli.js check examples/purchase-pay --mandate examples/purchase.mandate.json
+          test $? -eq 2
+          node dist/src/cli.js check examples/purchase-email --mandate examples/purchase.mandate.json
+          test $? -eq 1
+  # diffsheet-blood end

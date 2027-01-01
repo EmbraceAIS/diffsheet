@@ -1,0 +1,27 @@
+{
+  "name": "diffsheet-sandbox",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Diffsheet Sandbox: mandate, gates, and hash-chained scores inside a Code Mode isolate",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test dist/tests/*.test.js",
+    "demo": "tsc -p tsconfig.json && node dist/demo/purchase-demo.js",
+    "demo:ci": "tsc -p tsconfig.json && node dist/demo/purchase-demo.js --ci --port 0",
+    "token-compare": "tsc -p tsconfig.json && node dist/demo/token-compare.js",
+    "conformance": "tsc -p tsconfig.json && node dist/scripts/run-conformance.js"
+  },
+  "dependencies": {
+    "quickjs-emscripten": "0.32.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.0"
+  }
+}

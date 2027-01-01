@@ -10,6 +10,7 @@ implementation; the most valuable contributions right now are:
 - Issue reports where the spec is ambiguous or the runtime misbehaves.
 
 Run tests before submitting: `python3 -m unittest discover -s tests`.
+For the Sandbox edition: `cd packages/diffsheet-sandbox && npm install && npm test`.
 
 Contributions require agreeing to the CLA in `CLA.md` (keeps dual
 licensing possible). Spec changes should state which invariant or

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 — Diffsheet Sandbox (unpublished)
+
+- TypeScript port of the Diffsheet core, with cross-language conformance fixtures.
+- Capability wrapper, QuickJS/WASM runner, optional preflight scan.
+- Same purchase-approval demo as Classic, written as one model-style script.
+- Approval screen reuses Classic's HTTP API.
+
 ## 0.2.0 — Diffsheet Classic
 
 - MCP proxy sits between an agent and its upstream MCP servers.

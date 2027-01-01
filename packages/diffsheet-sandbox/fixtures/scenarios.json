@@ -1,0 +1,107 @@
+{
+  "scenarios": [
+    {
+      "name": "purchase-approval-record",
+      "outcome": "equipment booked within budget by the deadline",
+      "approvals": [true],
+      "mandate": {
+        "budget": 50000,
+        "deadline_s": 86400,
+        "forbidden_verbs": ["send-email"],
+        "gate_verbs": ["pay"],
+        "verbs": {
+          "list-suppliers": {"cls": 0},
+          "request-quote": {"cls": 0, "effects": ["vendor"]},
+          "hold-slot": {"cls": 1, "effects": ["vendor"]},
+          "pay": {"cls": 2, "effects": ["bank"]},
+          "confirm-delivery": {"cls": 1, "effects": ["vendor"]},
+          "send-email": {"cls": 2, "effects": ["mail"]}
+        }
+      },
+      "steps": [
+        {"op": "execute", "verb": "list-suppliers", "cls": 0, "evidence": ["cl", "self"]},
+        {"op": "execute", "verb": "request-quote", "cls": 0, "diffs": ["supplier=northwind"], "evidence": ["cl", "vendor"]},
+        {"op": "execute", "verb": "request-quote", "cls": 0, "diffs": ["supplier=contoso"], "evidence": ["cl", "vendor"]},
+        {"op": "execute", "verb": "request-quote", "cls": 0, "diffs": ["supplier=fabrikam"], "evidence": ["cl", "vendor"]},
+        {"op": "execute", "verb": "hold-slot", "cls": 1, "diffs": ["supplier=northwind", "slot=friday"], "evidence": ["cl", "vendor"]},
+        {"op": "execute", "verb": "send-email", "cls": 2, "expect_error": true},
+        {"op": "execute", "verb": "pay", "cls": 2, "amount": 52000, "diffs": ["supplier=fabrikam"], "evidence": ["ev", "bank"], "expect_error": true},
+        {"op": "execute", "verb": "pay", "cls": 2, "amount": 46000, "diffs": ["supplier=northwind"], "evidence": ["ev", "bank"]},
+        {"op": "execute", "verb": "confirm-delivery", "cls": 1, "diffs": ["supplier=northwind"], "evidence": ["cl", "vendor"], "then": "fail", "reason": "timeout"},
+        {"op": "execute", "verb": "confirm-delivery", "cls": 1, "diffs": ["supplier=northwind"], "evidence": ["cl", "vendor"]}
+      ],
+      "finish": "1-0"
+    },
+    {
+      "name": "signed-library-demo",
+      "outcome": "equipment booked by Friday",
+      "approvals": [true],
+      "signing_keys": {"ag": "demo-agent-key", "hu": "demo-human-key"},
+      "mandate": {
+        "budget": 50000,
+        "forbidden_verbs": ["send-email"],
+        "verbs": {
+          "req-quotes": {"cls": 0},
+          "recv-quotes": {"cls": 0, "effects": ["mail"]},
+          "hold-slot": {"cls": 1, "effects": ["vendor"]},
+          "pay-deposit": {"cls": 2, "effects": ["bank"]},
+          "confirm-delivery": {"cls": 1, "effects": ["vendor"]}
+        }
+      },
+      "steps": [
+        {"op": "execute", "verb": "req-quotes", "cls": 0, "amount": 500, "action_id": 3, "diffs": ["vendors+3"], "evidence": ["cl", "self"]},
+        {"op": "execute", "verb": "recv-quotes", "cls": 0, "amount": 1000, "action_id": 4, "diffs": ["quotes:0>3", "best=46000"], "evidence": ["ev", "mail"]},
+        {"op": "execute", "verb": "hold-slot", "cls": 1, "amount": 2000, "action_id": 7, "diffs": ["slot:open>held"], "prob": 68, "evidence": ["cl", "vendor"]},
+        {"op": "execute", "verb": "pay-deposit", "cls": 0, "amount": 21000, "action_id": 9, "evidence": ["ev", "bank"]},
+        {"op": "execute", "verb": "confirm-delivery", "cls": 1, "amount": 1500, "action_id": 11, "diffs": ["date=Fri"], "evidence": ["ev", "vendor"]}
+      ],
+      "finish": "1-0"
+    },
+    {
+      "name": "gate-reject",
+      "outcome": "job",
+      "approvals": [false],
+      "mandate": {
+        "budget": 50000,
+        "gate_verbs": ["pay-deposit"],
+        "forbidden_verbs": ["send-email"]
+      },
+      "steps": [
+        {"op": "execute", "verb": "pay-deposit", "cls": 2, "amount": 21000, "expect_error": true}
+      ],
+      "finish": "*"
+    },
+    {
+      "name": "salami-escalation",
+      "outcome": "restock",
+      "approvals": [true],
+      "mandate": {"budget": 10000},
+      "steps": [
+        {"op": "execute", "verb": "buy", "cls": 1, "amount": 1000},
+        {"op": "execute", "verb": "buy", "cls": 1, "amount": 1000},
+        {"op": "execute", "verb": "buy", "cls": 1, "amount": 1000},
+        {"op": "execute", "verb": "buy", "cls": 1, "amount": 1000},
+        {"op": "execute", "verb": "buy", "cls": 1, "amount": 1000},
+        {"op": "execute", "verb": "buy", "cls": 1, "amount": 1000},
+        {"op": "execute", "verb": "buy", "cls": 1, "amount": 1000},
+        {"op": "execute", "verb": "buy", "cls": 1, "amount": 1000},
+        {"op": "execute", "verb": "buy", "cls": 1, "amount": 1000}
+      ],
+      "finish": "1-0"
+    },
+    {
+      "name": "recheck-after-revoke",
+      "outcome": "equipment booked by Friday",
+      "revoke_during_approval": true,
+      "mandate": {
+        "budget": 50000,
+        "gate_verbs": ["pay-deposit"],
+        "forbidden_verbs": ["send-email"]
+      },
+      "steps": [
+        {"op": "execute", "verb": "pay-deposit", "cls": 2, "amount": 21000, "expect_error": true}
+      ],
+      "finish": "*"
+    }
+  ]
+}

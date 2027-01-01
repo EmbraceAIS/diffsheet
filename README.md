@@ -4,8 +4,9 @@
 
 A chess-like scoresheet and rulebook for supervising AI agents — agents work silently inside limits you set, and only interrupt you when it truly matters.
 
-> Status: Diffsheet Classic 0.2.0 draft (spec v0.5, notation v0.2).
-> Not published to PyPI. Validation so far is synthetic (see Known gaps).
+> Status: Diffsheet Classic 0.2.0 draft (spec v0.5, notation v0.2),
+> plus an unpublished Sandbox edition for Code Mode agents.
+> Not published to PyPI or npm. Validation so far is synthetic (see Known gaps).
 > Nothing here is a hardened security boundary.
 
 ## The problem
@@ -136,6 +137,26 @@ python3 -m unittest discover -s tests
 python3 examples/token_compare.py
 python3 examples/demo.py
 ```
+
+## Sandbox edition (Code Mode)
+
+Classic sits in front of MCP tool calls. Code Mode agents write one
+script that runs in an isolate, so a proxy that only sees
+`execute(code)` cannot gate a payment buried in that script.
+`packages/diffsheet-sandbox` puts Diffsheet inside the isolate: the
+script receives capability objects, each call is checked, and a gated
+`await payments.pay(...)` pauses until a human decides.
+
+```bash
+cd packages/diffsheet-sandbox
+npm install
+npm test
+npm run demo
+```
+
+The purchase task is the same as Classic. Details, security limits,
+conformance notes, and the Classic vs Sandbox token comparison are in
+`packages/diffsheet-sandbox/README.md`.
 
 `purchase_demo.py` starts a mock suppliers MCP server, puts the Diffsheet
 proxy in front of it, and runs a scripted agent: list suppliers, gather
@@ -456,6 +477,7 @@ section is the current measured comparison.
 - `examples/purchase_demo.py` — offline end-to-end MCP flow.
 - `examples/token_compare.py` — reproducible token comparison.
 - `examples/*.dsheet` — transactional, monitoring, salami, gate-blunder.
+- `packages/diffsheet-sandbox/` — TypeScript core, QuickJS runner, Code Mode demo.
 
 ## Licence (draft structure)
 

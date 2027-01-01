@@ -1,33 +1,38 @@
 # Diffsheet
 
-**Supervise AI agents like a chess game.**
+**Set the limits once. Read exactly what the agent did.**
 
-A chess-like scoresheet and rulebook for supervising AI agents — agents work silently inside limits you set, and only interrupt you when it truly matters.
+Diffsheet aims to be a simple, readable scoresheet for small teams
+supervising AI agents. You write one rule file (budget, deadline,
+forbidden actions). The agent works inside those limits. Routine moves
+stay quiet. Risky or irreversible moves routed through Diffsheet are
+blocked or held for a human. Every recorded move becomes one compact
+line, then a plain-English sentence.
+
+The same rule file and the same record work in both editions:
+
+- **Classic** sits in front of MCP tools.
+- **Sandbox** sits inside a Code Mode isolate, so a payment buried in a
+  generated script still hits the same checks.
 
 > Status: Diffsheet Classic 0.2.0 draft (spec v0.5, notation v0.2),
 > plus an unpublished Sandbox edition for Code Mode agents.
 > Not published to PyPI or npm. Validation so far is synthetic (see Known gaps).
-> Nothing here is a hardened security boundary.
+> The hash-chained log is tamper-evident, not tamper-proof. The Sandbox
+> isolate is not formally verified.
 
-## The problem
+## How to read the work
 
-Software screens were designed for human eyes. AI agents forced through
-them take screenshots, click menus, and re-read everything after every
-step — slow and expensive in tokens — while humans get pinged for trivia
-and dangerous moves slip past quietly.
+Chess-style notation is the machine record. Humans read the rendering:
 
-Diffsheet splits the record from the rendering:
-
-- **Machine layer:** one compact line per agent move (a *Diff*), hash-chained,
-  replayable — like a chess scoresheet. On the purchase-approval task in
-  this repo, the v0.2 score is 625 `o200k_base` tokens, verbose JSON of the
-  same moves is 1,203, and eleven 1920×1080 screenshots would be about
-  12,155 GPT-4o high-detail tokens by OpenAI's published tile formula.
-  Method, assumptions, and the formula are in [Token comparison](#token-comparison).
-- **Human layer:** plain-language sentences with colour chips
+- **Record:** one compact line per move (a *Diff*), hash-chained and
+  replayable. A later edit of a sealed line breaks the chain.
+- **Sentences:** plain language plus colour chips
   (blue routine · amber material · red irreversible · green verified),
-  template-generated from the same record so they cannot disagree.
-  Humans never read raw notation by default; tap any sentence to see its line.
+  generated from that same record. Tap a sentence to see its line.
+
+Moves that never go through Diffsheet are outside this record. Moves that
+do go through it are blocked, held for approval, or written down.
 
 ## What it looks like
 
@@ -308,13 +313,12 @@ for r in rt.rendered():                       # sentences + chips for UI
 print(rt.score_text())                        # hash-chained .dsheet record
 ```
 
-Forbidden or over-budget moves are rejected **before** execution — illegal
-moves don't exist, rather than carrying warnings. If the human revokes
-permission or the deadline expires while a gate is waiting, limits are
-rechecked after approval returns and the move does not commit. Cumulative
-budget burn is tracked across moves, so many small routine buys (salami
-fragmentation) escalate and eventually gate. `rt.revoke()` is the kill
-switch.
+Forbidden or over-budget moves routed through Diffsheet are blocked
+before execution. If the human revokes permission or the deadline expires
+while a gate is waiting, limits are rechecked after approval returns and
+the move does not commit. Cumulative budget burn is tracked across moves,
+so many small routine buys (salami fragmentation) escalate and eventually
+gate. `rt.revoke()` is the kill switch.
 
 **Breaking change (v0.2):** `execute` authorises a move and records it as
 proposed. The host performs the side effect, then calls `done` or `fail`.
@@ -362,10 +366,11 @@ Evidence**. Four things reviewers ask about are attributes with
 programming language, makes agent *code* safer to write: functions
 declare the effects they use (file system, network, clock) and
 undeclared access is refused. Diffsheet makes agent *work* safer to
-supervise: a mandate declares what an agent may do, illegal moves are
-refused before execution, gates interrupt only at irreversible steps,
-and every move lands on a replayable scoresheet. Same principle at two
-layers — declare capabilities up front, refuse everything else.
+supervise: a mandate declares what an agent may do, moves routed through
+Diffsheet are blocked or held before they run, gates interrupt at
+irreversible steps, and every recorded move lands on a replayable
+scoresheet. Same principle at two layers — declare capabilities up front,
+then refuse what the mandate does not allow.
 `examples/blood_validator.py` is a style-level prototype of that
 meeting point: a Diffsheet score validator written in Blood's
 typed-effects style, where every function declares its effects and
@@ -385,10 +390,40 @@ the local approval screen is the gate → ship. **End user:** give one
 instruction with limits → silence → one interruption at the irreversible
 step → done, with auditable evidence.
 
+## Related work
+
+Diffsheet is a supervision scoresheet. Nearby work covers adjacent
+layers; interoperability with those layers is planned, not shipped:
+
+- **Google AP2** (Agent Payments Protocol) uses signed Checkout and
+  Payment Mandates to authorize agent purchases. A later adapter could
+  map an AP2 mandate onto a Diffsheet rule file.
+  https://ap2-protocol.org/
+- **OpenTelemetry** GenAI conventions record agent and tool spans for
+  observability. A later exporter could emit Diffsheet moves as spans
+  without replacing the scoresheet.
+  https://opentelemetry.io/docs/specs/semconv/gen-ai/
+- **IETF Internet-Drafts** for agent audit trails, including
+  [VOLT](https://datatracker.ietf.org/doc/draft-cowles-volt/) and
+  [Agent Audit Trail](https://datatracker.ietf.org/doc/draft-sharif-agent-audit-trail/),
+  describe tamper-evident record formats. Diffsheet's hash chain is in
+  that family; it does not implement those drafts today.
+- **Microsoft Agent Governance Toolkit** is related runtime governance:
+  policy checks, identity, sandboxing, and audit around agent actions.
+  https://github.com/microsoft/agent-governance-toolkit
+
 ## Token comparison
 
-Run `python3 examples/token_compare.py`. Optional: `pip install tiktoken`
+Token counts are not the headline. They are measured notes for this
+demo. Run `python3 examples/token_compare.py`. Optional: `pip install tiktoken`
 so the script counts real tokenizer tokens instead of a regex fallback.
+
+On the demo purchase task, the compact score is about 20× smaller than
+eleven 1920×1080 GPT-4o high-detail screenshot estimates (625 vs 12,155
+tokens). Those screenshot counts are formula estimates, not captured
+frames. Classic vs Sandbox reconstructed transcripts for the same task
+are 761 vs 426 `o200k_base` tokens; those are reconstructed, not live
+traces. See `packages/diffsheet-sandbox/README.md`.
 
 Measured on 1 Jan 2027 with `tiktoken` for the same eight recorded moves
 as the purchase demo (hashes included, because that is what the runtime
@@ -425,11 +460,11 @@ What this comparison is allowed to say:
 - The compact notation is smaller than verbose JSON of the same moves
   (625 vs 1,203 `o200k_base` tokens here). v0.2 32-character hashes eat
   much of the old compactness margin; compact JSON is closer (765).
-- Watching a GUI with screenshots is an order of magnitude more vision
-  tokens than reading the Diffsheet score or the English log, under the
-  stated screen size and one-frame-per-step assumption.
-- Diffsheet does **not** remove the tool-result text an MCP agent still
-  reads. The saving is in the supervision/audit channel, not a claim
+- On this demo purchase task, screenshot estimates are about 20× larger
+  than the Diffsheet score, under the stated screen size and
+  one-frame-per-step assumption.
+- Diffsheet does not remove the tool-result text an MCP agent still
+  reads. Any saving is in the supervision/audit channel, not a claim
   that the whole agent loop shrinks to 625 tokens.
 - Screenshot counts are formula estimates. Real computer-use traces can
   take more frames, cropped frames, or different model tokenizers.
@@ -478,6 +513,8 @@ section is the current measured comparison.
 - `examples/token_compare.py` — reproducible token comparison.
 - `examples/*.dsheet` — transactional, monitoring, salami, gate-blunder.
 - `packages/diffsheet-sandbox/` — TypeScript core, QuickJS runner, Code Mode demo.
+- Related work and planned interoperability are listed above; none of
+  those adapters ship in this draft.
 
 ## Licence (draft structure)
 

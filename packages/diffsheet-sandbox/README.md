@@ -1,13 +1,18 @@
 # Diffsheet Sandbox
 
-Code Mode edition of Diffsheet. The model writes one JavaScript program.
-That program runs in a QuickJS isolate and can only call capability
-objects the host injects. Diffsheet sits **inside** that boundary: each
-capability call is checked against the mandate, gated when needed, and
-written to the same hash-chained score as Classic.
+Code Mode edition of Diffsheet. Set the same limits as Classic, then
+read the same scoresheet: chess-style lines rendered as plain-English
+sentences.
+
+The model writes one JavaScript program. That program runs in a QuickJS
+isolate and can call the capability objects the host injects. Diffsheet
+sits inside that boundary: each capability call is checked against the
+mandate, gated when needed, and written to the same hash-chained record
+as Classic. One rule file, one record, across MCP and Code Mode.
 
 This package is npm-ready and unpublished. Do not publish it from this
-draft tree.
+draft tree. The isolate is not formally verified. The log is
+tamper-evident, not tamper-proof.
 
 ## Why a proxy is not enough
 
@@ -55,9 +60,9 @@ The script has no other path to the mock services. `process`, `require`,
 ## Security properties and limits
 
 The runner uses **QuickJS compiled to WebAssembly** (`quickjs-emscripten`).
-Each run gets a fresh WASM module. That is a real isolate relative to
-Node: the guest does not receive Node APIs, the filesystem, or the
-network unless the host injects them.
+Each run gets a fresh WASM module. Relative to Node, the guest does not
+receive Node APIs, the filesystem, or the network unless the host injects
+them. That isolate is **not formally verified**.
 
 This is **not**:
 
@@ -141,7 +146,8 @@ Docs consulted: https://developers.cloudflare.com/agents/tools/codemode/
 
 ## Classic vs Sandbox on the purchase task
 
-Measured with `npm run token-compare`, same tokenizer path as
+Token counts are a measured note, not a headline. Measured with
+`npm run token-compare`, same tokenizer path as
 `examples/token_compare.py` (`tiktoken` `o200k_base` when installed).
 These are reconstructed transcripts, not live model traces.
 
@@ -154,8 +160,19 @@ Classic counts: list, 3 quotes, hold, forbidden email, over-budget pay,
 gated pay, failed confirm, successful confirm. Sandbox counts one model
 write of `demo/purchase.js` plus the final result.
 
-What this does **not** show: hidden system prompts, chat wrappers, or
+On this demo purchase task, the shared Diffsheet score is about 20×
+smaller than eleven 1920×1080 GPT-4o high-detail screenshot estimates
+(625 vs 12,155 tokens). Those screenshot counts are formula estimates.
+
+What this does not show: hidden system prompts, chat wrappers, or
 repair turns after a refusal. Fewer round trips are a Code Mode
 property. Diffsheet still records every capability call. The Diffsheet
 score for this task is the same 625 `o200k_base` tokens as Classic
 because the recorded moves match.
+
+## Related work
+
+Same note as the root README: interoperability with Google AP2
+mandates, OpenTelemetry, and IETF agent audit-trail drafts (VOLT,
+Agent Audit Trail) is planned, not shipped. Microsoft Agent Governance
+Toolkit is related runtime governance. See the root README for links.

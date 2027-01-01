@@ -61,8 +61,9 @@ Not yet on PyPI. Clone and run:
 ```bash
 git clone https://github.com/EmbraceAIS/diffsheet
 cd diffsheet
-python3 -m unittest discover -s tests   # 34 tests
+python3 -m unittest discover -s tests   # 46 tests
 python3 examples/demo.py                # vendor-deposit scenario
+python3 examples/blood_validator.py examples/transactional.dsheet  # PASS/FAIL
 ```
 
 Or paste
@@ -134,6 +135,26 @@ Evidence**. Four things reviewers ask about are attributes with
 - **Branch / alternative** — a relation between Actions, not a thing
   itself; enforced by ghost variations with declared branch semantics
   and probability-at-collapse retained as Evidence.
+
+## Blood + Diffsheet
+
+[Blood](https://github.com/anomalyco/blood), Anomaly's agent-native
+programming language, makes agent *code* safer to write: functions
+declare the effects they use (file system, network, clock) and
+undeclared access is refused. Diffsheet makes agent *work* safer to
+supervise: a mandate declares what an agent may do, illegal moves are
+refused before execution, gates interrupt only at irreversible steps,
+and every move lands on a replayable scoresheet. Same principle at two
+layers — declare capabilities up front, refuse everything else.
+`examples/blood_validator.py` is a style-level prototype of that
+meeting point: a Diffsheet score validator written in Blood's
+typed-effects style, where every function declares its effects and
+undeclared access is refused, checking parse/legibility, hash chain,
+cumulative burn, gate presence on consequential moves, and signatures.
+Honest label: it is Python in Blood's style, not compiled Blood
+(pre-alpha; no toolchain required), and Diffsheet has no affiliation
+with Anomaly — just a shared conviction that agent-native means
+declaring limits before acting, not apologising after.
 
 ## User flow
 

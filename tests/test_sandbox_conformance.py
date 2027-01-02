@@ -24,7 +24,9 @@ class TestSandboxOracle(unittest.TestCase):
         purchase = next(r for r in payload["results"]
                         if r["name"] == "purchase-approval-record")
         self.assertIn("pay+", purchase["score"])
-        self.assertIn("7=fail:timeout", purchase["score"])
+        self.assertIn("blocked:forbidden", purchase["score"])
+        self.assertIn("blocked:over-budget", purchase["score"])
+        self.assertIn("9=fail:timeout", purchase["score"])
         self.assertEqual(purchase["spent"], 46000)
         signed = next(r for r in payload["results"]
                       if r["name"] == "signed-library-demo")

@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 import urllib.request
+from urllib.parse import parse_qs, urlparse
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
@@ -43,11 +44,23 @@ def write_config(**overrides) -> str:
     return path
 
 
+def approval_api(base: str, path: str) -> str:
+    parsed = urlparse(base)
+    token = (parse_qs(parsed.query).get("t") or [""])[0]
+    return f"{parsed.scheme}://{parsed.netloc}{path}?t={token}"
+
+
 def http_json(url, payload=None):
+    parsed = urlparse(url)
+    token = (parse_qs(parsed.query).get("t") or [""])[0]
     data = None if payload is None else json.dumps(payload).encode("utf-8")
+    headers = {}
+    if data:
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["X-Diffsheet-Token"] = token
     req = urllib.request.Request(
-        url, data=data,
-        headers={"Content-Type": "application/json"} if data else {},
+        url, data=data, headers=headers,
         method="GET" if payload is None else "POST")
     with urllib.request.urlopen(req, timeout=5) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -146,7 +159,7 @@ class TestProxyPolicy(unittest.TestCase):
     def test_routine_call_passes_without_gate(self):
         result = self.harness.call("list_suppliers")
         self.assertFalse(result.get("isError"))
-        state = http_json(self.harness.url.rstrip("/") + "/api/state")
+        state = http_json(approval_api(self.harness.url, "/api/state"))
         self.assertIsNone(state["pending"])
         self.assertEqual(len(state["log"]), 1)
         self.assertIn("listed suppliers", state["log"][0]["sentence"].lower())
@@ -159,7 +172,7 @@ class TestProxyPolicy(unittest.TestCase):
         over = self.harness.call("pay", {"supplier": "fabrikam", "amount": 52000})
         self.assertTrue(over.get("isError"))
         self.assertIn("budget", over["content"][0]["text"].lower())
-        state = http_json(self.harness.url.rstrip("/") + "/api/state")
+        state = http_json(approval_api(self.harness.url, "/api/state"))
         sentences = " ".join(item["sentence"] for item in state["log"])
         self.assertIn("Blocked: not allowed by the rules", sentences)
         self.assertIn("Blocked: over the remaining budget", sentences)
@@ -179,7 +192,7 @@ class TestProxyPolicy(unittest.TestCase):
         pending = None
         deadline = time.time() + 5
         while time.time() < deadline:
-            state = http_json(self.harness.url.rstrip("/") + "/api/state")
+            state = http_json(approval_api(self.harness.url, "/api/state"))
             if state.get("pending"):
                 pending = state["pending"]
                 break
@@ -187,13 +200,13 @@ class TestProxyPolicy(unittest.TestCase):
         self.assertIsNotNone(pending, "gate never appeared")
         self.assertTrue(worker.is_alive(), "pay returned before a human decided")
         self.assertIn("pay", pending["sentence"].lower() + pending["verb"])
-        decided = http_json(self.harness.url.rstrip("/") + "/api/decide",
+        decided = http_json(approval_api(self.harness.url, "/api/decide"),
                             {"decision": "ok"})
         self.assertTrue(decided.get("ok"))
         worker.join(timeout=5)
         self.assertFalse(worker.is_alive())
         self.assertFalse(outcome["result"].get("isError"))
-        state = http_json(self.harness.url.rstrip("/") + "/api/state")
+        state = http_json(approval_api(self.harness.url, "/api/state"))
         self.assertEqual(state["spent"], 46000)
         self.assertIsNone(state["pending"])
 
@@ -210,16 +223,16 @@ class TestProxyPolicy(unittest.TestCase):
         worker.start()
         deadline = time.time() + 5
         while time.time() < deadline:
-            state = http_json(self.harness.url.rstrip("/") + "/api/state")
+            state = http_json(approval_api(self.harness.url, "/api/state"))
             if state.get("pending"):
                 break
             time.sleep(0.05)
-        http_json(self.harness.url.rstrip("/") + "/api/decide",
+        http_json(approval_api(self.harness.url, "/api/decide"),
                   {"decision": "no"})
         worker.join(timeout=5)
         self.assertTrue(outcome["result"].get("isError"))
         self.assertIn("rejected", outcome["result"]["content"][0]["text"].lower())
-        state = http_json(self.harness.url.rstrip("/") + "/api/state")
+        state = http_json(approval_api(self.harness.url, "/api/state"))
         self.assertEqual(state["spent"], 0)
 
     def test_failed_upstream_recorded_as_fail(self):
@@ -229,9 +242,9 @@ class TestProxyPolicy(unittest.TestCase):
         def approve_when_pending():
             deadline = time.time() + 5
             while time.time() < deadline:
-                state = http_json(self.harness.url.rstrip("/") + "/api/state")
+                state = http_json(approval_api(self.harness.url, "/api/state"))
                 if state.get("pending"):
-                    http_json(self.harness.url.rstrip("/") + "/api/decide",
+                    http_json(approval_api(self.harness.url, "/api/decide"),
                               {"decision": "ok"})
                     return
                 time.sleep(0.05)
@@ -241,7 +254,7 @@ class TestProxyPolicy(unittest.TestCase):
         self.assertFalse(paid.get("isError"))
         failed = self.harness.call("confirm_delivery", {"supplier": "northwind"})
         self.assertTrue(failed.get("isError"))
-        state = http_json(self.harness.url.rstrip("/") + "/api/state")
+        state = http_json(approval_api(self.harness.url, "/api/state"))
         sentences = " ".join(item["sentence"] for item in state["log"])
         self.assertIn("failed to confirm delivery", sentences.lower())
         # Failed confirm does not keep a reserved payment; spend stays 46000.
@@ -257,7 +270,7 @@ class TestApprovalPage(unittest.TestCase):
             self.assertIn("Approve", html)
             self.assertIn("Reject", html)
             self.assertIn("Waiting for your decision", html)
-            state = http_json(harness.url.rstrip("/") + "/api/state")
+            state = http_json(approval_api(harness.url, "/api/state"))
             self.assertIn("budget_label", state)
             self.assertIn("₹50,000", state["budget_label"])
         finally:

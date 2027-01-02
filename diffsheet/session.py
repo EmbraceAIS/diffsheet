@@ -25,6 +25,24 @@ def session_paths(session_dir: str) -> dict[str, str]:
     }
 
 
+def _payments_from_moves(runtime: Runtime) -> list[tuple[float, str, float]]:
+    payments = []
+    key = runtime.mandate.payee_key + "="
+    for mv in runtime.moves:
+        if mv.verb not in runtime.mandate.payment_verbs:
+            continue
+        if mv.outcome != "ok":
+            continue
+        amount = _amount_of(mv)
+        payee = ""
+        for tok in mv.diffs:
+            if tok.startswith(key):
+                payee = tok.split("=", 1)[1]
+        if amount:
+            payments.append((0.0, payee, amount))
+    return payments
+
+
 def _amount_of(move) -> float:
     for tok in move.extra:
         if tok.startswith("amount="):
@@ -51,6 +69,10 @@ def save_runtime(runtime: Runtime, session_dir: str, *,
         "revoked": runtime.revoked,
         "started_unix": started_unix,
         "result": runtime.result,
+        "payments": [
+            {"t": when, "payee": payee, "amount": amount}
+            for when, payee, amount in runtime.payments
+        ],
     }
     tmp = paths["meta"] + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -131,6 +153,14 @@ def restore_runtime(outcome: str, mandate: Mandate, session_dir: str,
             meta = json.load(fh)
         started_unix = float(meta.get("started_unix") or started_unix)
         runtime.revoked = bool(meta.get("revoked") or runtime.revoked)
+        restored = []
+        for row in meta.get("payments") or []:
+            restored.append((float(row["t"]), str(row.get("payee") or ""),
+                             float(row["amount"])))
+        if restored:
+            runtime.payments = restored
+        else:
+            runtime.payments = _payments_from_moves(runtime)
     elapsed = max(0.0, time.time() - started_unix)
     runtime.started = runtime.clock() - elapsed
     return runtime, started_unix

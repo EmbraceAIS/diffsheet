@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 — security hardening
+
+- Approval screen and log quote untrusted tool values and escape HTML.
+- Approval HTTP API requires a per-session token, loopback Host, and same-origin POST. No CORS.
+- Changed upstream tool descriptions or schemas are fingerprinted, gated, and logged.
+- Mandate payment rules: velocity, duplicate payment, new payee, per-payee cap, daily cap. Each pause records `pause:<reason>`.
+- `SECURITY.md` describes the threat model. CI runs `tests.test_injection`.
+
 ## 0.2.0 — honesty and release prep
 
 - Forbidden, over-budget, deadline, and revoked attempts are recorded in the hash-chained score.

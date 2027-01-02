@@ -8,10 +8,11 @@ view of the rendered log.
 from __future__ import annotations
 
 import json
+import secrets
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from .render import render_move
 from .runtime import GateRequest, Runtime
@@ -66,6 +67,7 @@ PAGE = """<!DOCTYPE html>
     <section class="card">
       <div class="limits" id="limits"></div>
     </section>
+    <section class="card pending" id="warnings" hidden></section>
     <section class="card pending" id="pending-card">
       <strong>Waiting for your decision</strong>
       <p class="sentence" id="pending-sentence">No move is waiting.</p>
@@ -86,9 +88,16 @@ PAGE = """<!DOCTYPE html>
     </section>
   </main>
   <script>
-    const chip = (c) => `<span class="chip ${c.colour}">${c.label}</span>`;
+    const token = new URLSearchParams(location.search).get("t") || "";
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => (
+      {"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"}[c]));
+    const chip = (c) => `<span class="chip ${esc(c.colour)}">${esc(c.label)}</span>`;
+    const headers = {"X-Diffsheet-Token": token};
     async function refresh() {
-      const state = await fetch("/api/state").then(r => r.json());
+      const state = await fetch("/api/state", {headers}).then(r => r.json());
+      const warn = document.getElementById("warnings");
+      warn.hidden = !(state.warnings && state.warnings.length);
+      warn.textContent = (state.warnings || []).join(" ");
       document.getElementById("outcome").textContent = state.outcome;
       document.getElementById("limits").innerHTML = [
         ["Budget", state.budget_label],
@@ -96,7 +105,7 @@ PAGE = """<!DOCTYPE html>
         ["Remaining", state.remaining_label],
         ["Deadline", state.deadline_label],
         ["Status", state.revoked ? "Revoked" : (state.pending ? "Paused for approval" : "Running")],
-      ].map(([k,v]) => `<div><span>${k}</span>${v}</div>`).join("");
+      ].map(([k,v]) => `<div><span>${esc(k)}</span>${esc(v)}</div>`).join("");
       const pending = state.pending;
       const actions = document.getElementById("pending-actions");
       const card = document.getElementById("pending-card");
@@ -115,19 +124,19 @@ PAGE = """<!DOCTYPE html>
       }
       const log = document.getElementById("log");
       log.innerHTML = state.log.map(item =>
-        `<li>${item.sentence}<div class="chips">${item.chips.map(chip).join("")}</div></li>`
+        `<li>${esc(item.sentence)}<div class="chips">${item.chips.map(chip).join("")}</div></li>`
       ).join("");
       document.getElementById("log-empty").hidden = state.log.length > 0;
     }
     async function decide(decision) {
-      await fetch("/api/decide", {method:"POST", headers:{"Content-Type":"application/json"},
+      await fetch("/api/decide", {method:"POST", headers:{"Content-Type":"application/json", "X-Diffsheet-Token": token},
                                   body: JSON.stringify({decision})});
       refresh();
     }
     document.getElementById("approve").onclick = () => decide("ok");
     document.getElementById("reject").onclick = () => decide("no");
     document.getElementById("revoke").onclick = async () => {
-      await fetch("/api/revoke", {method:"POST"});
+      await fetch("/api/revoke", {method:"POST", headers:{"X-Diffsheet-Token": token}});
       refresh();
     };
     refresh();
@@ -189,6 +198,8 @@ class ApprovalGate:
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.url: str | None = None
+        self.token = secrets.token_urlsafe(24)
+        self.warnings: list[str] = []
 
     @property
     def runtime(self) -> Runtime | None:
@@ -271,6 +282,7 @@ class ApprovalGate:
             "revoked": bool(rt.revoked) if rt else False,
             "pending": pending_view,
             "log": log,
+            "warnings": list(self.warnings),
         }
 
     def _pending_view(self, req: GateRequest, spent: float, budget: float) -> dict:
@@ -344,7 +356,44 @@ class ApprovalGate:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _allowed_hosts(self):
+                port = gate.port
+                return {
+                    f"127.0.0.1:{port}",
+                    f"localhost:{port}",
+                    f"[::1]:{port}",
+                }
+
+            def _guard(self, post: bool) -> bool:
+                host = (self.headers.get("Host") or "").strip().lower()
+                if host not in self._allowed_hosts():
+                    self._send(403, b"forbidden host", "text/plain")
+                    return False
+                parsed = urlparse(self.path)
+                query_token = (parse_qs(parsed.query).get("t") or [""])[0]
+                header_token = self.headers.get("X-Diffsheet-Token") or ""
+                supplied = header_token or query_token
+                if not secrets.compare_digest(supplied, gate.token):
+                    self._send(403, b"forbidden token", "text/plain")
+                    return False
+                if post:
+                    origin = self.headers.get("Origin")
+                    allowed_origins = {
+                        f"http://127.0.0.1:{gate.port}",
+                        f"http://localhost:{gate.port}",
+                        f"http://[::1]:{gate.port}",
+                    }
+                    if origin is not None and origin not in allowed_origins:
+                        self._send(403, b"forbidden origin", "text/plain")
+                        return False
+                    if self.headers.get("X-Diffsheet-Token") != gate.token:
+                        self._send(403, b"forbidden csrf", "text/plain")
+                        return False
+                return True
+
             def do_GET(self):
+                if not self._guard(False):
+                    return
                 path = urlparse(self.path).path
                 if path in ("/", "/index.html"):
                     self._send(200, PAGE.encode("utf-8"),
@@ -357,6 +406,8 @@ class ApprovalGate:
                 self._send(404, b"not found", "text/plain")
 
             def do_POST(self):
+                if not self._guard(True):
+                    return
                 path = urlparse(self.path).path
                 length = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(length) if length else b"{}"
@@ -385,7 +436,7 @@ class ApprovalGate:
         self._httpd = ThreadingHTTPServer((self.host, self.port), Handler)
         bound_host, bound_port = self._httpd.server_address[:2]
         self.port = bound_port
-        self.url = f"http://{bound_host}:{bound_port}/"
+        self.url = f"http://{bound_host}:{bound_port}/?t={self.token}"
         self._thread = threading.Thread(target=self._httpd.serve_forever,
                                         daemon=True)
         self._thread.start()

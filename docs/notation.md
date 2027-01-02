@@ -108,13 +108,14 @@ head       = actor [ "[" ( number | "?" ) "]" ] verb [ marker ] ;
 marker     = "??" | "?" | "!" | "+" | "#" ;
 field      = diff | class | claim | effects | unregistered | burn
            | cumburn | evidence | prob | gate | signal | tier | time
-           | keyframe | blocked | sig | hash ;
+           | keyframe | blocked | pause | sig | hash ;
 diff       = key ( "=" value | ":" value ">" value | ("+"|"-") number ) ;
 class      = "c" ("0"|"1"|"2"|"3") ;
 claim      = "claim:" class ;
 effects    = "fx:" ident { "," ident } ;
 unregistered = "unregistered" ;
 blocked    = "blocked:" ident ;   (* forbidden | over-budget | deadline | revoked | refused *)
+pause      = "pause:" ident ;     (* velocity | duplicate | new-payee | payee-cap | daily-cap | tool-changed *)
 sig        = "sig:" hex16_to_64 ;   (* v0.2 default: 32 *)
 burn       = "b" ("+"|"-") number "%" ;
 cumburn    = "B" number "%" ;

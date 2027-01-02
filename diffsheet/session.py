@@ -22,7 +22,34 @@ def session_paths(session_dir: str) -> dict[str, str]:
         "meta": os.path.join(session_dir, "session.json"),
         "pending": os.path.join(session_dir, "pending.json"),
         "log": os.path.join(session_dir, "log.txt"),
+        "tools": os.path.join(session_dir, "tools.json"),
+        "approval_url": os.path.join(session_dir, "approval.url"),
+        "approval_code": os.path.join(session_dir, "approval.code"),
+        "revoke": os.path.join(session_dir, "REVOKE"),
     }
+
+
+def write_private(path: str, text: str) -> None:
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+        os.chmod(directory, 0o700)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+
+
+def lock_session_files(session_dir: str) -> None:
+    if not session_dir or not os.path.isdir(session_dir):
+        return
+    os.chmod(session_dir, 0o700)
+    for name in os.listdir(session_dir):
+        path = os.path.join(session_dir, name)
+        if os.path.isfile(path):
+            os.chmod(path, 0o600)
 
 
 def _payments_from_moves(runtime: Runtime) -> list[tuple[float, str, float]]:
@@ -56,6 +83,7 @@ def _amount_of(move) -> float:
 def save_runtime(runtime: Runtime, session_dir: str, *,
                  started_unix: float, pending: dict | None = None) -> None:
     os.makedirs(session_dir, exist_ok=True)
+    os.chmod(session_dir, 0o700)
     paths = session_paths(session_dir)
     score = runtime.score_text()
     tmp = paths["score"] + ".tmp"
@@ -93,6 +121,7 @@ def save_runtime(runtime: Runtime, session_dir: str, *,
             json.dump(pending, fh, indent=2)
             fh.write("\n")
         os.replace(tmp, paths["pending"])
+    lock_session_files(session_dir)
 
 
 def load_pending(session_dir: str) -> dict | None:

@@ -42,6 +42,9 @@ function deadlineLabel(secondsLeft: number): string {
 export class ApprovalGate {
   url: string | null = null;
   token = randomBytes(18).toString("base64url");
+  code = String(randomBytes(2).readUInt16BE(0) % 10000).padStart(4, "0");
+  private badTokens = 0;
+  private badSince = 0;
   warnings: string[] = [];
   private pending: GateRequest | null = null;
   private decision: boolean | null = null;
@@ -138,6 +141,7 @@ export class ApprovalGate {
       remaining_label: budget ? money(remaining) : "—",
       deadline_label: deadline,
       revoked: Boolean(rt?.revoked),
+      code: this.code,
       pending: pendingView,
       log,
     };
@@ -201,7 +205,7 @@ export class ApprovalGate {
     this.stdout.write("\n=== Diffsheet gate ===\n");
     this.stdout.write(view.sentence + "\n");
     this.stdout.write(view.meta + "\n");
-    if (this.url) this.stdout.write(`Or decide in the browser: ${this.url}\n`);
+    this.stdout.write("Approval screen ready. The URL is not printed.\n");
     this.stdout.write("Approve this move? [y/N] ");
     const onData = (chunk: Buffer | string) => {
       const line = String(chunk).trim().toLowerCase();
@@ -250,7 +254,13 @@ export class ApprovalGate {
       supplied.length === this.token.length &&
       timingSafeEqual(Buffer.from(supplied), Buffer.from(this.token));
     if (!allowedHosts.has(host) || !tokenOk) {
-      send(403, "forbidden", "text/plain");
+      const now = Date.now();
+      if (now - this.badSince > 60_000) {
+        this.badTokens = 0;
+        this.badSince = now;
+      }
+      this.badTokens += 1;
+      send(this.badTokens > 5 ? 429 : 403, "forbidden", "text/plain");
       return;
     }
     if (req.method === "POST") {
@@ -279,7 +289,7 @@ export class ApprovalGate {
     }
     if (req.method === "POST" && url.pathname === "/api/decide") {
       const raw = await readBody(req);
-      let data: { decision?: string } = {};
+      let data: { decision?: string; code?: string } = {};
       try {
         data = JSON.parse(raw || "{}");
       } catch {
@@ -290,11 +300,27 @@ export class ApprovalGate {
         send(400, '{"ok":false}', "application/json");
         return;
       }
+      if (String(data.code || "") !== this.code) {
+        send(403, '{"ok":false}', "application/json");
+        return;
+      }
       const ok = this.decide(data.decision === "ok");
       send(ok ? 200 : 409, JSON.stringify({ ok }), "application/json");
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/revoke") {
+      const raw = await readBody(req);
+      let data: { code?: string } = {};
+      try {
+        data = JSON.parse(raw || "{}");
+      } catch {
+        send(400, '{"ok":false}', "application/json");
+        return;
+      }
+      if (String(data.code || "") !== this.code) {
+        send(403, '{"ok":false}', "application/json");
+        return;
+      }
       const rt = this.runtime;
       if (rt && !rt.revoked) rt.revoke();
       send(200, '{"ok":true}', "application/json");

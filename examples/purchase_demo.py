@@ -62,8 +62,10 @@ def wait_for_url(proc: subprocess.Popen, timeout: float = 8.0) -> str:
         text = line.decode("utf-8", "replace")
         buf += text
         sys.stderr.write(text)
-        if "approval screen:" in text:
-            return text.split("approval screen:", 1)[1].strip()
+        if "Approval screen ready, see " in text:
+            control = text.split("Approval screen ready, see ", 1)[1].strip()
+            http_json.control_dir = os.path.dirname(control)
+            return open(control, encoding="utf-8").read().strip()
         if "proxy ready" in text and "terminal" in buf:
             return ""
     raise TimeoutError("proxy did not start:\n" + buf)
@@ -82,6 +84,9 @@ def api_url(base_url: str, path: str) -> tuple[str, str]:
 
 
 def http_json(url: str, payload: dict | None = None, token: str = "") -> dict:
+    if payload is not None and "code" not in payload and getattr(http_json, "control_dir", None):
+        payload = dict(payload)
+        payload["code"] = open(os.path.join(http_json.control_dir, "approval.code"), encoding="utf-8").read().strip()
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     headers = {}
     if data:

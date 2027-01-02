@@ -65,7 +65,9 @@ export const PAGE = `<!DOCTYPE html>
       <p class="empty" id="log-empty">No moves yet. Routine work stays silent here until something is recorded.</p>
     </section>
     <section class="card">
-      <button class="kill" id="revoke">Stop the agent (kill switch)</button>
+      <p class="meta">Type the code shown here to confirm. <strong id="code"></strong></p>
+      <input id="confirm" inputmode="numeric" maxlength="4" aria-label="Confirmation code">
+      <button class="kill" id="revoke">Stop agent</button>
     </section>
   </main>
   <script>
@@ -81,6 +83,7 @@ export const PAGE = `<!DOCTYPE html>
       const state = await response.json();
       if (mine !== refreshSeq) return;
       if (!Array.isArray(state.log)) return;
+      document.getElementById("code").textContent = state.code || "";
       document.getElementById("outcome").textContent = state.outcome;
       document.getElementById("limits").innerHTML = [
         ["Budget", state.budget_label],
@@ -125,14 +128,15 @@ export const PAGE = `<!DOCTYPE html>
     }
     async function decide(decision) {
       await fetch("/api/decide", {method:"POST", headers:{"Content-Type":"application/json", "X-Diffsheet-Token": token},
-                                  body: JSON.stringify({decision})});
+                                  body: JSON.stringify({decision, code: document.getElementById("confirm").value})});
       await refresh();
       setTimeout(refresh, 400);
     }
     document.getElementById("approve").onclick = () => decide("ok");
     document.getElementById("reject").onclick = () => decide("no");
     document.getElementById("revoke").onclick = async () => {
-      await fetch("/api/revoke", {method:"POST", headers:{"X-Diffsheet-Token": token}});
+      await fetch("/api/revoke", {method:"POST", headers:{"Content-Type":"application/json", "X-Diffsheet-Token": token},
+                                  body: JSON.stringify({code: document.getElementById("confirm").value})});
       refresh();
     };
     refresh();

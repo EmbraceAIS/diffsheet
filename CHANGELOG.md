@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 — human controls stay off the agent channel
+
+- Approval URL and confirmation code are written to 0600 files. stderr only says where to look.
+- Approve, reject, and revoke need the token, same origin, and the page code. Bad tokens are rate-limited.
+- `diffsheet revoke --session <dir>` stops the agent out of band. Later tool calls get a generic refusal.
+
+
 ## 0.2.0 — approval history and pause wording
 
 - The approval page rebuilds “What happened” from the latest score, including a move that finishes after approval.

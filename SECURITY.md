@@ -1,5 +1,7 @@
 # Security
 
+The agent is assumed to be able to call MCP tools and, if given filesystem or shell tools, to read files in its workspace. Human controls are therefore kept out of the MCP channel. The session and control directory must sit outside every directory the agent can read. A compromised host is out of scope.
+
 Diffsheet sits outside the model. It enforces limits the host writes down.
 It does not decide whether an allowed action is wise.
 

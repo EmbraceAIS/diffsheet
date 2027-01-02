@@ -8,6 +8,7 @@ view of the rendered log.
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import sys
 import threading
@@ -84,7 +85,9 @@ PAGE = """<!DOCTYPE html>
       <p class="empty" id="log-empty">No moves yet. Routine work stays silent here until something is recorded.</p>
     </section>
     <section class="card">
-      <button class="kill" id="revoke">Stop the agent (kill switch)</button>
+      <p class="meta">Type the code shown here to confirm. <strong id="code"></strong></p>
+      <input id="confirm" inputmode="numeric" maxlength="4" aria-label="Confirmation code">
+      <button class="kill" id="revoke">Stop agent</button>
     </section>
   </main>
   <script>
@@ -101,6 +104,7 @@ PAGE = """<!DOCTYPE html>
       const state = await response.json();
       if (mine !== refreshSeq) return;
       if (!Array.isArray(state.log)) return;
+      document.getElementById("code").textContent = state.code || "";
       const warn = document.getElementById("warnings");
       warn.hidden = !(state.warnings && state.warnings.length);
       warn.textContent = (state.warnings || []).join(" ");
@@ -148,14 +152,15 @@ PAGE = """<!DOCTYPE html>
     }
     async function decide(decision) {
       await fetch("/api/decide", {method:"POST", headers:{"Content-Type":"application/json", "X-Diffsheet-Token": token},
-                                  body: JSON.stringify({decision})});
+                                  body: JSON.stringify({decision, code: document.getElementById("confirm").value})});
       await refresh();
       setTimeout(refresh, 400);
     }
     document.getElementById("approve").onclick = () => decide("ok");
     document.getElementById("reject").onclick = () => decide("no");
     document.getElementById("revoke").onclick = async () => {
-      await fetch("/api/revoke", {method:"POST", headers:{"X-Diffsheet-Token": token}});
+      await fetch("/api/revoke", {method:"POST", headers:{"Content-Type":"application/json", "X-Diffsheet-Token": token},
+                                  body: JSON.stringify({code: document.getElementById("confirm").value})});
       refresh();
     };
     refresh();
@@ -218,6 +223,11 @@ class ApprovalGate:
         self._thread: threading.Thread | None = None
         self.url: str | None = None
         self.token = secrets.token_urlsafe(24)
+        self.code = f"{secrets.randbelow(10000):04d}"
+        self.control_dir: str | None = None
+        self.control_path: str | None = None
+        self._bad_tokens = 0
+        self._bad_since = 0.0
         self.warnings: list[str] = []
 
     @property
@@ -228,6 +238,17 @@ class ApprovalGate:
         if self.mode in ("web", "web+terminal"):
             self._start_web()
         return self.url
+
+    def _write_control_files(self) -> None:
+        from .session import write_private
+        directory = self.control_dir
+        if not directory:
+            import tempfile
+            directory = tempfile.mkdtemp(prefix="diffsheet-control-")
+            self.control_dir = directory
+        self.control_path = os.path.join(directory, "approval.url")
+        write_private(self.control_path, self.url + "\n")
+        write_private(os.path.join(directory, "approval.code"), self.code + "\n")
 
     def stop(self) -> None:
         if self._httpd is not None:
@@ -302,6 +323,7 @@ class ApprovalGate:
             "pending": pending_view,
             "log": log,
             "warnings": list(self.warnings),
+            "code": self.code,
         }
 
     def _pending_view(self, req: GateRequest, spent: float, budget: float) -> dict:
@@ -345,8 +367,8 @@ class ApprovalGate:
         self.stdout.write("\n=== Diffsheet gate ===\n")
         self.stdout.write(view["sentence"] + "\n")
         self.stdout.write(view["meta"] + "\n")
-        if self.url:
-            self.stdout.write(f"Or decide in the browser: {self.url}\n")
+        if self.control_path:
+            self.stdout.write(f"Approval screen ready, see {self.control_path}\n")
         self.stdout.write("Approve this move? [y/N] ")
         self.stdout.flush()
 
@@ -393,6 +415,15 @@ class ApprovalGate:
                 header_token = self.headers.get("X-Diffsheet-Token") or ""
                 supplied = header_token or query_token
                 if not secrets.compare_digest(supplied, gate.token):
+                    import time as _time
+                    now = _time.time()
+                    if now - gate._bad_since > 60:
+                        gate._bad_tokens = 0
+                        gate._bad_since = now
+                    gate._bad_tokens += 1
+                    if gate._bad_tokens > 5:
+                        self._send(429, b"too many attempts", "text/plain")
+                        return
                     self._send(403, b"forbidden token", "text/plain")
                     return False
                 if post:
@@ -440,11 +471,22 @@ class ApprovalGate:
                     if decision not in ("ok", "no"):
                         self._send(400, b'{"ok":false}', "application/json")
                         return
+                    if str(data.get("code") or "") != gate.code:
+                        self._send(403, b'{"ok":false}', "application/json")
+                        return
                     ok = gate.decide(decision == "ok")
                     body = json.dumps({"ok": ok}).encode("utf-8")
                     self._send(200 if ok else 409, body, "application/json")
                     return
                 if path == "/api/revoke":
+                    try:
+                        data = json.loads(raw.decode("utf-8") or "{}")
+                    except json.JSONDecodeError:
+                        self._send(400, b'{"ok":false}', "application/json")
+                        return
+                    if str(data.get("code") or "") != gate.code:
+                        self._send(403, b'{"ok":false}', "application/json")
+                        return
                     rt = gate.runtime
                     if rt is not None and not rt.revoked:
                         rt.revoke()
@@ -456,14 +498,16 @@ class ApprovalGate:
         bound_host, bound_port = self._httpd.server_address[:2]
         self.port = bound_port
         self.url = f"http://{bound_host}:{bound_port}/?t={self.token}"
+        self._write_control_files()
         self._thread = threading.Thread(target=self._httpd.serve_forever,
                                         daemon=True)
         self._thread.start()
 
 
 def make_approval(runtime_holder: dict, mode: str, host: str, port: int,
-                  stdin=None, stdout=None) -> ApprovalGate:
+                  stdin=None, stdout=None, control_dir: str | None = None) -> ApprovalGate:
     gate = ApprovalGate(runtime_holder, mode=mode, host=host, port=port,
                         stdin=stdin, stdout=stdout)
+    gate.control_dir = control_dir
     gate.start()
     return gate

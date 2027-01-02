@@ -35,7 +35,11 @@ async function httpJson(url: string, payload?: unknown): Promise<any> {
       ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
       ...(token ? { "X-Diffsheet-Token": token } : {}),
     },
-    body: payload === undefined ? undefined : JSON.stringify(payload),
+    body: payload === undefined ? undefined : JSON.stringify(
+      typeof payload === "object" && payload && !("code" in payload)
+        ? { ...payload, code: (globalThis as { diffsheetCode?: string }).diffsheetCode }
+        : payload,
+    ),
   });
   const text = await res.text();
   if (!res.ok) throw new Error(`approval ${res.status}: ${text}`);
@@ -50,6 +54,7 @@ async function ciHuman(baseUrl: string, stop: { stopped: boolean }): Promise<voi
   while (!stop.stopped) {
     try {
       const state = await httpJson(stateUrl);
+      (globalThis as { diffsheetCode?: string }).diffsheetCode = state.code;
       const pending = state.pending;
       if (pending) {
         const verb = String(pending.verb || "");
@@ -106,7 +111,7 @@ async function main(): Promise<number> {
   }
 
   if (url) {
-    console.log(`\nOpen the approval screen: ${url}`);
+    console.log("\nApproval screen ready. The URL is not printed.");
     console.log("Routine calls stay silent. Payment waits for Approve/Reject.\n");
   }
 

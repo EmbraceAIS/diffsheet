@@ -53,8 +53,9 @@ def main() -> int:
     while time.time() < deadline:
         line = proc.stderr.readline().decode("utf-8", "replace")
         sys.stderr.write(line)
-        if "approval screen:" in line:
-            url = line.split("approval screen:", 1)[1].strip()
+        if "Approval screen ready, see " in line:
+            control = line.split("Approval screen ready, see ", 1)[1].strip()
+            url = open(control, encoding="utf-8").read().strip()
             break
     threading.Thread(target=lambda: proc.stderr.read(), daemon=True).start()
     rpc = StdioEndpoint(proc.stdout, proc.stdin)

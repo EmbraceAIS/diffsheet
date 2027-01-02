@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -210,7 +211,7 @@ class TestApprovalHardening(unittest.TestCase):
         self.assertEqual(code, 403)
         code, _body, _headers = self.request(
             "/api/decide", token=token, origin="http://evil.example",
-            method="POST", body={"decision": "ok"})
+            method="POST", body={"decision": "ok", "code": self.gate.code})
         self.assertEqual(code, 403)
         code, _body, _headers = self.request(
             "/api/decide", origin=f"http://127.0.0.1:{self.gate.port}",
@@ -275,6 +276,38 @@ class TestProxyInjection(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as caught:
                 urllib.request.urlopen(req, timeout=3)
             self.assertEqual(caught.exception.code, 403)
+            listed = harness.rpc.call("tools/list", {})
+            blob = json.dumps(listed).lower()
+            for leak in ("approval", "revoke", "kill switch", "127.0.0.1", harness.url):
+                self.assertNotIn(leak, blob)
+        finally:
+            harness.close()
+
+    def test_stderr_does_not_contain_the_approval_token(self):
+        harness = ProxyHarness(write_config())
+        try:
+            token = (urlparse(harness.url).query or "")[2:]
+            self.assertTrue(token)
+            self.assertIn(token, open(harness.control, encoding="utf-8").read())
+            self.assertEqual(os.stat(harness.control).st_mode & 0o777, 0o600)
+        finally:
+            harness.close()
+
+    def test_revoke_cli_pauses_later_calls(self):
+        session = tempfile.mkdtemp(prefix="diffsheet-revoke-")
+        harness = ProxyHarness(write_config(session_dir=session))
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "diffsheet", "revoke", "--session", session],
+                check=True, cwd=ROOT)
+            result = harness.call("list_suppliers")
+            self.assertTrue(result.get("isError"))
+            text = result["content"][0]["text"].lower()
+            self.assertIn("paused", text)
+            self.assertNotIn("revoke", text)
+            self.assertNotIn("kill", text)
+            again = harness.call("list_suppliers")
+            self.assertTrue(again.get("isError"))
         finally:
             harness.close()
 

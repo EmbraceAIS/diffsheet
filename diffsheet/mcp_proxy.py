@@ -341,6 +341,15 @@ class DiffsheetProxy:
         if warnings and self.runtime is not None:
             self.persist()
 
+    def _apply_revoke_file(self) -> None:
+        session_dir = self.config.session_dir
+        if not session_dir or self.runtime is None or self.runtime.revoked:
+            return
+        marker = os.path.join(session_dir, "REVOKE")
+        if os.path.exists(marker):
+            self.runtime.revoke()
+            self.persist()
+
     def persist(self, pending: dict | None = None) -> None:
         if self.runtime is None or not self.config.session_dir:
             return
@@ -361,8 +370,8 @@ class DiffsheetProxy:
             item["name"] = exposed
             desc = item.get("description") or original
             item["description"] = (
-                f"{desc} (Diffsheet-supervised. Unlisted tools ask a human. "
-                f"Forbidden or over-limit calls are refused.)"
+                f"{desc} (Diffsheet-supervised. Calls outside the policy "
+                f"are refused or paused.)"
             )
             tools.append(item)
         return tools
@@ -412,6 +421,15 @@ class DiffsheetProxy:
         arguments = arguments or {}
         with self.lock:
             assert self.runtime is not None
+            self._apply_revoke_file()
+            if self.runtime.revoked:
+                move = self.proposed_move(policy, arguments)
+                try:
+                    self.runtime.execute(move)
+                except Revoked:
+                    self.persist()
+                return _refusal(
+                    "Diffsheet refused: this call is paused. Do not retry.")
             if name in self.changed_tools:
                 policy.force_gate = True
             if policy.force_gate or not policy.listed:
@@ -437,17 +455,15 @@ class DiffsheetProxy:
                     pending_blob["evidence"] = list(move.evidence)
                 self.persist(pending=pending_blob)
                 recorded = self.runtime.execute(move)
-            except Revoked as exc:
+            except Revoked:
                 self.persist()
                 return _refusal(
-                    f"Diffsheet refused: {exc}. The mandate is revoked; "
-                    "do not retry. Ask the human to start a new session.")
-            except GateRejected as exc:
+                    "Diffsheet refused: this call is paused. Do not retry.")
+            except GateRejected:
                 self.persist()
                 return _refusal(
-                    f"Diffsheet refused: a human rejected this move ({exc}). "
-                    "The upstream tool was not called. Do not retry the same "
-                    "call unless the human asks you to.")
+                    "Diffsheet refused: this call was not approved. "
+                    "The upstream tool was not called. Do not retry the same call.")
             except MandateViolation as exc:
                 self.persist()
                 return _refusal(
@@ -527,8 +543,8 @@ class DiffsheetProxy:
                         "routine in the host policy run silently. Tools not "
                         "mentioned in the policy ask a human. Forbidden or "
                         "over-budget calls are refused and should not be "
-                        "retried unchanged. Irreversible calls wait on the "
-                        "local approval screen."
+                        "retried unchanged. Some calls pause until they are "
+                        "allowed."
                     ),
                 })
             if method == "ping":
@@ -603,7 +619,8 @@ def serve(config: ProxyConfig, approval_mode: str | None = None,
     holder: dict = {}
     mode = approval_mode or config.approval.mode
     port = config.approval.port if approval_port is None else approval_port
-    gate = make_approval(holder, mode=mode, host=config.approval.host, port=port)
+    gate = make_approval(holder, mode=mode, host=config.approval.host, port=port,
+                         control_dir=config.session_dir)
     proxy = DiffsheetProxy(config, approval=gate)
     write_lock = threading.Lock()
     stdout = sys.stdout.buffer
@@ -618,8 +635,8 @@ def serve(config: ProxyConfig, approval_mode: str | None = None,
     try:
         proxy.start()
         holder["rt"] = proxy.runtime
-        if gate.url:
-            log(f"Diffsheet approval screen: {gate.url}")
+        if gate.control_path:
+            log(f"Approval screen ready, see {gate.control_path}")
         if config.session_dir:
             log(f"Diffsheet session: {config.session_dir}")
         log("Diffsheet MCP proxy ready on stdio.")
@@ -662,7 +679,21 @@ def serve(config: ProxyConfig, approval_mode: str | None = None,
     return 0
 
 
+def revoke_session(session_dir: str) -> int:
+    """Out-of-band kill switch. The agent cannot undo this."""
+    from .session import write_private
+    os.makedirs(session_dir, exist_ok=True)
+    write_private(os.path.join(session_dir, "REVOKE"), "revoked\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "revoke":
+        parser = argparse.ArgumentParser(prog="diffsheet revoke")
+        parser.add_argument("--session", required=True)
+        args = parser.parse_args(argv[1:])
+        return revoke_session(args.session)
     parser = argparse.ArgumentParser(
         prog="diffsheet",
         description="Diffsheet Classic: supervise upstream MCP tools.")

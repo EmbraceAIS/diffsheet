@@ -45,7 +45,7 @@ TEMPLATES = {
         "blocked_forbidden": " Blocked: not allowed by the rules.",
         "blocked_budget": " Blocked: over the remaining budget of {remain}.",
         "blocked_deadline": " Blocked: the deadline has passed.",
-        "blocked_revoked": " Blocked: the mandate was revoked.",
+        "blocked_revoked": " Blocked: this call is paused.",
         "blocked_other": " Blocked: {reason}.",
         "pause_velocity": " Paused: {detail}.",
         "pause_duplicate": " Paused: same payee and amount within {window}.",
@@ -112,7 +112,7 @@ VERB_PHRASES = {
     "escalate": "escalated",
     "renegotiate": "renegotiated",
     "revoke": "revoked the mandate",
-    "resign": "stopped the work (kill switch)",
+    "resign": "stopped the work",
 }
 
 ASK_PHRASES = {

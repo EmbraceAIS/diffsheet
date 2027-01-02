@@ -53,6 +53,13 @@ def approval_api(base: str, path: str) -> str:
 def http_json(url, payload=None):
     parsed = urlparse(url)
     token = (parse_qs(parsed.query).get("t") or [""])[0]
+    if payload is not None and "code" not in payload:
+        # Tests learn the confirmation code from the private control file
+        # beside the approval URL, never from MCP stderr.
+        control_dir = getattr(http_json, "control_dir", None)
+        if control_dir:
+            payload = dict(payload)
+            payload["code"] = open(os.path.join(control_dir, "approval.code"), encoding="utf-8").read().strip()
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     headers = {}
     if data:
@@ -93,8 +100,11 @@ class ProxyHarness:
                 continue
             text = line.decode("utf-8", "replace")
             buf += text
-            if "approval screen:" in text:
-                url = text.split("approval screen:", 1)[1].strip()
+            if "Approval screen ready, see " in text:
+                control = text.split("Approval screen ready, see ", 1)[1].strip()
+                url = open(control, encoding="utf-8").read().strip()
+                self.control = control
+                http_json.control_dir = os.path.dirname(control)
                 threading.Thread(target=self._drain, daemon=True).start()
                 return url
         raise TimeoutError(buf)
@@ -231,7 +241,8 @@ class TestProxyPolicy(unittest.TestCase):
                   {"decision": "no"})
         worker.join(timeout=5)
         self.assertTrue(outcome["result"].get("isError"))
-        self.assertIn("rejected", outcome["result"]["content"][0]["text"].lower())
+        self.assertIn("not approved", outcome["result"]["content"][0]["text"].lower())
+        self.assertNotIn("revoke", outcome["result"]["content"][0]["text"].lower())
         state = http_json(approval_api(self.harness.url, "/api/state"))
         self.assertEqual(state["spent"], 0)
 

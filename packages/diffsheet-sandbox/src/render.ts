@@ -13,9 +13,11 @@ export const CLASS_CHIPS: Record<number, [string, string]> = {
 const TEMPLATES = {
   en: {
     actor: { hu: "You", ag: "Agent", sy: "System" } as Record<string, string>,
-    did: "{actor} {verb}{diffs}.",
-    proposed: "{actor} proposed to {verb_base}{diffs}.",
-    failed: "{actor} failed to {verb_base}{diffs}.",
+    did: "{actor} {verb}{amount}{diffs}.",
+    asked: "{actor} asked to {verb_base}{amount}{diffs}.",
+    tried: "{actor} tried to {verb_base}{amount}{diffs}.",
+    proposed: "{actor} proposed to {verb_base}{amount}{diffs}.",
+    failed: "{actor} failed to {verb_base}{amount}{diffs}.",
     diff_set: " ({key}: {value})",
     diff_change: " ({key}: {old} to {new})",
     diff_delta: " ({key} {delta})",
@@ -23,6 +25,12 @@ const TEMPLATES = {
     gate_no: " Rejected by {decider}.",
     gate_esc: " Escalated by {decider} for renegotiation.",
     gate_pending: " Waiting for approval.",
+    nothing: " Nothing was paid.",
+    blocked_forbidden: " Blocked: not allowed by the rules.",
+    blocked_budget: " Blocked: over the remaining budget of {remain}.",
+    blocked_deadline: " Blocked: the deadline has passed.",
+    blocked_revoked: " Blocked: the mandate was revoked.",
+    blocked_other: " Blocked: {reason}.",
     verified: " Verified by {who}.",
     claimed: " Claimed by {who}, not yet verified.",
     blunder: " Flagged: small change, huge consequence.",
@@ -32,6 +40,7 @@ const TEMPLATES = {
     claimed_chip: "claimed, unverified",
     gate_chip: "your approval needed",
     approved_chip: "approved by {decider}",
+    blocked_chip: "blocked",
     class_corrected: " Agent claimed {claimed}; host registry class applies.",
     class_corrected_chip: "class corrected",
     unregistered: " Verb not in host registry; treated as irreversible.",
@@ -96,6 +105,7 @@ function fill(tpl: string, values: Record<string, string>): string {
 function diffPhrase(tpl: (typeof TEMPLATES)["en"], diffs: string[]): string {
   const out: string[] = [];
   for (const d of diffs) {
+    if (d.startsWith("amount=") || d.startsWith("remain=")) continue;
     if (d.includes(":") && d.includes(">")) {
       const [key, rest] = splitOnce(d, ":");
       const [oldV, newV] = splitOnce(rest, ">");
@@ -120,30 +130,95 @@ function splitOnce(text: string, sep: string): [string, string] {
   return [text.slice(0, i), text.slice(i + sep.length)];
 }
 
+const ASK_PHRASES: Record<string, string> = {
+  pay: "pay",
+  "pay-deposit": "pay the deposit",
+  "send-email": "send email",
+  "send-message": "send the message",
+  "hold-slot": "hold the slot",
+  "confirm-delivery": "confirm delivery",
+  "list-suppliers": "list suppliers",
+  "request-quote": "request a quote",
+};
+
+function indianGroup(n: number): string {
+  const sign = n < 0 ? "-" : "";
+  n = Math.abs(n);
+  const whole = Math.trunc(n);
+  const frac = n - whole;
+  const digits = String(whole);
+  let grouped = digits;
+  if (digits.length > 3) {
+    const head = digits.slice(0, -3);
+    const tail = digits.slice(-3);
+    const parts: string[] = [];
+    let rest = head;
+    while (rest.length > 2) {
+      parts.push(rest.slice(-2));
+      rest = rest.slice(0, -2);
+    }
+    if (rest) parts.push(rest);
+    grouped = parts.reverse().join(",") + "," + tail;
+  }
+  if (frac) grouped += frac.toFixed(2).slice(1);
+  return sign + grouped;
+}
+
+export function formatAmount(amount: number, currency?: string | null): string {
+  if (currency === "INR") {
+    return "₹" + indianGroup(amount);
+  }
+  return Number.isInteger(amount) ? amount.toLocaleString("en-US") : amount.toFixed(2);
+}
+
+function tokenValue(mv: Move, prefix: string): number | null {
+  for (const tok of [...mv.diffs, ...mv.extra]) {
+    if (tok.startsWith(prefix)) {
+      const value = Number(tok.slice(prefix.length));
+      return Number.isFinite(value) ? value : null;
+    }
+  }
+  return null;
+}
+
+function didNotHappen(mv: Move): boolean {
+  if (mv.blocked) return true;
+  if (mv.outcome === "fail" || mv.outcome === "proposed") return true;
+  if (mv.gate && mv.gate.decision === "no") return true;
+  return false;
+}
+
 export function renderMove(
   mv: Move,
   locale = "en",
   actorNames?: Record<string, string>,
+  currency?: string | null,
 ): RenderedMove {
   const tpl = TEMPLATES[locale as "en"];
   const names = { ...tpl.actor, ...(actorNames || {}) };
   const actor = names[mv.actor] || mv.actor;
   const diffs = diffPhrase(tpl, mv.diffs);
-  const verbBase = mv.verb.replaceAll("-", " ");
+  const amountVal = tokenValue(mv, "amount=");
+  const amount = amountVal ? " " + formatAmount(amountVal, currency) : "";
+  const verbBase = ASK_PHRASES[mv.verb] || mv.verb.replaceAll("-", " ");
+  const rejected = Boolean(mv.gate && mv.gate.decision === "no");
   let sentence: string;
-  if (mv.outcome === "fail") {
-    sentence = fill(tpl.failed, { actor, verb_base: verbBase, diffs });
-  } else if (mv.outcome === "proposed") {
-    sentence = fill(tpl.proposed, { actor, verb_base: verbBase, diffs });
+  if (mv.blocked) {
+    sentence = fill(tpl.tried, { actor, verb_base: verbBase, amount, diffs });
+  } else if (mv.outcome === "fail") {
+    sentence = fill(tpl.failed, { actor, verb_base: verbBase, amount, diffs });
+  } else if (rejected || mv.outcome === "proposed") {
+    sentence = fill(tpl.asked, { actor, verb_base: verbBase, amount, diffs });
   } else {
-    sentence = fill(tpl.did, { actor, verb: humanise(mv.verb), diffs });
+    sentence = fill(tpl.did, { actor, verb: humanise(mv.verb), amount, diffs });
   }
   const chips: Chip[] = [];
   if (mv.cls !== null) {
     const [label, colour] = CLASS_CHIPS[mv.cls];
     chips.push(new Chip(label, colour));
   }
-  if (mv.outcome === "fail") chips.push(new Chip(tpl.failed_chip, "red"));
+  if (mv.blocked) chips.push(new Chip(tpl.blocked_chip, "red"));
+  else if (mv.outcome === "fail") chips.push(new Chip(tpl.failed_chip, "red"));
   else if (mv.outcome === "proposed") chips.push(new Chip(tpl.proposed_chip, "amber"));
   if (mv.marker === "??") {
     sentence += tpl.blunder;
@@ -167,7 +242,7 @@ export function renderMove(
     const decision = mv.gate.decision;
     const decider = mv.gate.decider;
     const deciderName = decider ? names[decider] || decider : decider || "";
-    if (decision === "ok") {
+    if (decision === "ok" && !didNotHappen(mv)) {
       sentence += fill(tpl.gate_ok, { decider: deciderName });
       chips.push(new Chip(fill(tpl.approved_chip, { decider: deciderName }), "green"));
     } else if (decision === "no") {
@@ -175,12 +250,23 @@ export function renderMove(
       chips.push(new Chip("rejected", "red"));
     } else if (decision === "esc") {
       sentence += fill(tpl.gate_esc, { decider: deciderName });
-    } else {
+    } else if (decision !== "ok") {
       sentence += tpl.gate_pending;
       chips.push(new Chip(tpl.gate_chip, "red"));
     }
   }
-  if (mv.evidence !== null) {
+  if (mv.blocked) {
+    const remain = tokenValue(mv, "remain=");
+    if (mv.blocked === "forbidden") sentence += tpl.blocked_forbidden;
+    else if (mv.blocked === "over-budget" && remain !== null) {
+      sentence += fill(tpl.blocked_budget, { remain: formatAmount(remain, currency) });
+    } else if (mv.blocked === "deadline") sentence += tpl.blocked_deadline;
+    else if (mv.blocked === "revoked") sentence += tpl.blocked_revoked;
+    else sentence += fill(tpl.blocked_other, { reason: mv.blocked });
+  } else if (rejected && (mv.verb === "pay" || mv.verb === "pay-deposit")) {
+    sentence += tpl.nothing;
+  }
+  if (mv.evidence !== null && !didNotHappen(mv)) {
     const [kind, whoRaw] = mv.evidence;
     const who = whoRaw || "unknown";
     if (kind === "ev") {
@@ -190,6 +276,10 @@ export function renderMove(
       sentence += fill(tpl.claimed, { who });
       chips.push(new Chip(tpl.claimed_chip, "amber"));
     }
+  } else if (mv.evidence !== null && mv.evidence[0] === "cl" && !mv.blocked) {
+    const who = mv.evidence[1] || "unknown";
+    sentence += fill(tpl.claimed, { who });
+    chips.push(new Chip(tpl.claimed_chip, "amber"));
   }
   let line = mv.canonical();
   if (mv.sig) line += ` sig:${mv.sig}`;

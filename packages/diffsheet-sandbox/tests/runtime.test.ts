@@ -24,7 +24,9 @@ function makeRuntime(approval: (req: unknown) => boolean | Promise<boolean> = ()
 test("forbidden move is rejected before execution", async () => {
   const rt = makeRuntime();
   await assert.rejects(() => rt.execute(new ProposedMove("send-email")), MandateViolation);
-  assert.equal(rt.moves.length, 0);
+  assert.equal(rt.moves.length, 1);
+  assert.equal(rt.moves[0].blocked, "forbidden");
+  assert.equal(rt.spent, 0);
 });
 
 test("gate rejection records and raises", async () => {
@@ -49,7 +51,8 @@ test("limits are rechecked after approval", async () => {
     Revoked,
   );
   assert.equal(rt.spent, 0);
-  assert.deepEqual(rt.moves.map((m) => m.verb), ["resign"]);
+  assert.deepEqual(rt.moves.map((m) => m.verb), ["resign", "pay-deposit"]);
+  assert.equal(rt.moves.at(-1)?.blocked, "revoked");
 });
 
 test("fail releases reserved budget", async () => {

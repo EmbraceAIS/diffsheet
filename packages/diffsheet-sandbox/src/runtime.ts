@@ -115,6 +115,7 @@ export type MandateInit = {
   salami_thresholds?: [number, number] | number[];
   approver?: string;
   verbs?: VerbRegistryInput;
+  currency?: string | null;
 };
 
 export class Mandate {
@@ -127,6 +128,7 @@ export class Mandate {
   salami_thresholds: [number, number];
   approver: string;
   verbs: Record<string, VerbSpec> | null;
+  currency: string | null;
 
   constructor(init: MandateInit = {}) {
     this.budget = finiteNumber("budget", init.budget ?? 0, 0);
@@ -149,6 +151,7 @@ export class Mandate {
       finiteNumber("salami gate threshold", thresholds[1], 0),
     ];
     this.approver = ident("approver", init.approver ?? "hu");
+    this.currency = init.currency ? String(init.currency).toUpperCase() : null;
     this.forbidden_verbs = new Set(init.forbidden_verbs ?? []);
     this.gate_verbs = new Set(init.gate_verbs ?? []);
     this.gate_classes = new Set(init.gate_classes ?? [2, 3]);
@@ -406,7 +409,18 @@ export class Runtime {
         `move ${this.pending.number} is still awaiting done()/fail()`,
       );
     }
-    let [cls, newBurn, reason, meta] = this.checkLegal(pm);
+    let cls: number;
+    let newBurn: number;
+    let reason: string | null;
+    let meta: ClassifyMeta;
+    try {
+      [cls, newBurn, reason, meta] = this.checkLegal(pm);
+    } catch (exc) {
+      if (exc instanceof MandateViolation || exc instanceof Revoked) {
+        this.recordBlocked(pm, exc);
+      }
+      throw exc;
+    }
     let gateField: { timed_s: number; decision: string; decider: string } | null = null;
     if (reason !== null) {
       if (this.approval === null) {
@@ -424,7 +438,14 @@ export class Runtime {
         meta.effects,
       );
       const approved = Boolean(await this.approval(req));
-      [cls, newBurn, reason, meta] = this.checkLegal(pm);
+      try {
+        [cls, newBurn, reason, meta] = this.checkLegal(pm);
+      } catch (exc) {
+        if (exc instanceof MandateViolation || exc instanceof Revoked) {
+          this.recordBlocked(pm, exc);
+        }
+        throw exc;
+      }
       gateField = {
         timed_s: this.mandate.timed_cancel_s,
         decision: approved ? "ok" : "no",
@@ -435,9 +456,18 @@ export class Runtime {
         throw new GateRejected(`gate declined: ${pm.verb} (${reason})`);
       }
     } else {
-      [cls, newBurn, reason, meta] = this.checkLegal(pm);
+      try {
+        [cls, newBurn, reason, meta] = this.checkLegal(pm);
+      } catch (exc) {
+        if (exc instanceof MandateViolation || exc instanceof Revoked) {
+          this.recordBlocked(pm, exc);
+        }
+        throw exc;
+      }
       if (reason !== null) {
-        throw new MandateViolation(`gate required (${reason}) at commit time`);
+        const blocked = new MandateViolation(`gate required (${reason}) at commit time`);
+        this.recordBlocked(pm, blocked);
+        throw blocked;
       }
     }
     this.spent += Number(pm.amount);
@@ -526,10 +556,17 @@ export class Runtime {
     gateField: { timed_s: number; decision: string; decider: string } | null,
     executed: boolean,
     meta: ClassifyMeta,
+    blocked: string | null = null,
+    remain: number | null = null,
   ): Move {
     const burn = executed ? this.burnOf(pm) : 0;
     const fields = [...pm.diffs];
-    if (pm.amount) fields.push(`amount=${formatG(Number(pm.amount))}`);
+    const diffs = [...pm.diffs];
+    if (pm.amount) {
+      const amountTok = `amount=${formatG(Number(pm.amount))}`;
+      fields.push(amountTok);
+      if (!diffs.includes(amountTok)) diffs.push(amountTok);
+    }
     fields.push(`c${cls}`);
     if (meta.mismatch) fields.push(`claim:c${meta.claimed}`);
     if (meta.unregistered) fields.push("unregistered");
@@ -543,6 +580,12 @@ export class Runtime {
       fields.push(`G${gateField.timed_s}s=${gateField.decision}:${gateField.decider}`);
     }
     if (pm.evidence) fields.push(`${pm.evidence[0]}:${pm.evidence[1]}`);
+    if (blocked) fields.push(`blocked:${blocked}`);
+    if (remain !== null) {
+      const tok = `remain=${formatG(remain)}`;
+      fields.push(tok);
+      if (!diffs.includes(tok)) diffs.push(tok);
+    }
     const mv = new Move(
       this.moves.length + 1,
       pm.actor,
@@ -550,7 +593,8 @@ export class Runtime {
       pm.verb,
       gateField ? "+" : null,
     );
-    mv.diffs = [...pm.diffs];
+    mv.diffs = diffs;
+    mv.blocked = blocked;
     mv.cls = cls;
     mv.burn = burn || null;
     mv.cum_burn = burn ? cumBurn : null;
@@ -562,6 +606,38 @@ export class Runtime {
     mv.unregistered = Boolean(meta.unregistered);
     mv.extra = fields;
     return this.seal(mv);
+  }
+
+  private blockReason(exc: unknown): string {
+    const text = String(exc instanceof Error ? exc.message : exc).toLowerCase();
+    if (exc instanceof Revoked || text.includes("revoked")) return "revoked";
+    if (text.includes("forbidden")) return "forbidden";
+    if (text.includes("deadline")) return "deadline";
+    if (text.includes("budget") || text.includes("burn")) return "over-budget";
+    return "refused";
+  }
+
+  private recordBlocked(pm: ProposedMove, exc: unknown): void {
+    const reason = this.blockReason(exc);
+    let meta: ClassifyMeta;
+    try {
+      meta = this.classify(pm);
+    } catch {
+      meta = {
+        cls: pm.cls,
+        claimed: pm.cls,
+        registry: null,
+        mismatch: false,
+        effects: [],
+        unregistered: false,
+      };
+    }
+    const remain =
+      reason === "over-budget" && this.mandate.budget
+        ? Math.max(this.mandate.budget - this.spent, 0)
+        : null;
+    const mv = this.record(pm, meta.cls, this.cum_burn, null, false, meta, reason, remain);
+    this.appendOutcome(mv, "fail", reason);
   }
 
   revoke(actor = "hu"): Move {

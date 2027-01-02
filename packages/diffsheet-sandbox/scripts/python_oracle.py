@@ -38,6 +38,7 @@ def build_runtime(scenario):
         forbidden_verbs=frozenset(mandate_raw.get("forbidden_verbs") or []),
         gate_verbs=frozenset(mandate_raw.get("gate_verbs") or []),
         verbs=verbs,
+        currency=mandate_raw.get("currency"),
     )
     clock = Clock()
     approvals = list(scenario.get("approvals") or [])

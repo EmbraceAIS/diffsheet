@@ -29,6 +29,7 @@ type Scenario = {
     forbidden_verbs?: string[];
     gate_verbs?: string[];
     verbs?: Record<string, { cls: number; effects?: string[] } | number>;
+    currency?: string;
   };
   steps: Array<Record<string, unknown>>;
   finish?: string;
@@ -56,6 +57,7 @@ async function runScenario(scenario: Scenario) {
     forbidden_verbs: scenario.mandate.forbidden_verbs ?? [],
     gate_verbs: scenario.mandate.gate_verbs ?? [],
     verbs,
+    currency: scenario.mandate.currency ?? null,
   });
   const clock = new Clock();
   const approvals = [...(scenario.approvals || [])];

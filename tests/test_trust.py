@@ -30,7 +30,8 @@ class TestApprovalRace(unittest.TestCase):
             rt.execute(ProposedMove("pay-deposit", cls=2, amount=21000))
         self.assertEqual(rt.spent, 0)
         self.assertTrue(rt.revoked)
-        self.assertEqual([m.verb for m in rt.moves], ["resign"])
+        self.assertEqual([m.verb for m in rt.moves], ["resign", "pay-deposit"])
+        self.assertEqual(rt.moves[-1].blocked, "revoked")
 
     def test_deadline_during_approval_does_not_commit(self):
         class Clock:
@@ -52,7 +53,7 @@ class TestApprovalRace(unittest.TestCase):
         with self.assertRaises(MandateViolation):
             rt.execute(ProposedMove("pay-deposit", cls=2, amount=21000))
         self.assertEqual(rt.spent, 0)
-        self.assertEqual(rt.moves, [])
+        self.assertEqual(rt.moves[-1].blocked, "deadline")
 
 
 class TestInputValidation(unittest.TestCase):
@@ -132,7 +133,7 @@ class TestCommitOrdering(unittest.TestCase):
         mv = rt.execute(ProposedMove("buy", cls=0, amount=100))
         self.assertEqual(mv.outcome, "proposed")
         self.assertNotIn("1=ok", rt.score_text())
-        self.assertIn("proposed to buy", rt.rendered()[0].sentence)
+        self.assertIn("asked to buy", rt.rendered()[0].sentence)
         rt.done(mv)
         self.assertEqual(mv.outcome, "ok")
         self.assertIn("1=ok", rt.score_text())

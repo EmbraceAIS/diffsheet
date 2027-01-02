@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0 — approval history and pause wording
+
+- The approval page rebuilds “What happened” from the latest score, including a move that finishes after approval.
+- Internal pause fields such as `window=10-minutes` are not rendered as sentence arguments.
+
 ## 0.2.0 — rejected-move wording and unknown payee
 
 - Rejected, blocked, and failed moves never render claimed or verified evidence. They end with “Nothing was done”, “Nothing was paid”, or “Nothing was bought”.

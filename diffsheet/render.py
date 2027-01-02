@@ -198,7 +198,7 @@ def _remain_of(mv: Move) -> float | None:
 def _diff_phrase(tpl: dict, diffs: list[str]) -> str:
     out = []
     for d in diffs:
-        if d.startswith("amount=") or d.startswith("remain="):
+        if d.startswith(("amount=", "remain=", "window=", "detail=")):
             continue
         if ":" in d and ">" in d:
             key, rest = d.split(":", 1)

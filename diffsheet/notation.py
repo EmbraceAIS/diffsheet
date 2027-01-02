@@ -43,6 +43,8 @@ HASH_RE = re.compile(r"^\^([0-9a-f]{6,64})$")
 CLAIM_RE = re.compile(r"^claim:c([0-3])$")
 EFFECTS_RE = re.compile(r"^fx:([a-z][a-z0-9_-]*(?:,[a-z][a-z0-9_-]*)*)$")
 UNREGISTERED = "unregistered"
+BLOCKED_RE = re.compile(r"^blocked:([a-z][a-z0-9_-]*)$")
+PAUSE_RE = re.compile(r"^pause:([a-z][a-z0-9_-]*)$")
 # Authorship signature: HMAC-SHA256. v0.2 default 32 hex; 16..64 accepted.
 SIG_RE = re.compile(r"^sig:([0-9a-f]{16,64})$")
 SIGNAL_RE = re.compile(r"^s(\d+)$")
@@ -92,6 +94,8 @@ class Move:
     claimed_cls: int | None = None   # agent claim, when != registry class
     effects: tuple[str, ...] = ()    # host-declared effects for the verb
     unregistered: bool = False       # verb absent from host registry
+    blocked: str | None = None       # refusal reason ident, if the move never ran
+    pause: str | None = None         # why a payment or tool change paused
     sig: str | None = None           # HMAC authorship signature (fix 2)
     comments: list[str] = field(default_factory=list)
     variations: list["Variation"] = field(default_factory=list)
@@ -369,6 +373,14 @@ class _Parser:
             mv.effects = tuple(m.group(1).split(","))
         elif tok == UNREGISTERED:
             mv.unregistered = True
+        elif m := BLOCKED_RE.match(tok):
+            if mv.blocked is not None:
+                raise NotationError(f"move {mv.number}: duplicate blocked field")
+            mv.blocked = m.group(1)
+        elif m := PAUSE_RE.match(tok):
+            if mv.pause is not None:
+                raise NotationError(f"move {mv.number}: duplicate pause field")
+            mv.pause = m.group(1)
         elif m := SIG_RE.match(tok):
             if mv.sig is not None:
                 raise NotationError(f"move {mv.number}: duplicate sig field")

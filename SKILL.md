@@ -39,10 +39,20 @@ never raw notation.
    non-repudiation — do not claim otherwise in UI copy. Default hash
    and signature length is 32 hex chars.
 
+## MCP shortcut (no glue code)
+
+To put Diffsheet in front of existing MCP tools, write a small JSON
+config (`examples/purchase.json`) and launch
+`python3 -m diffsheet --config path/to/config.json`. Point Claude
+Desktop or Cursor at that command instead of the upstream server. The
+proxy maps tools to verbs, enforces the mandate, and opens a local
+approval screen. Do not auto-approve gates.
+
 ## Integration steps
 
-1. Install/check out the package; run `python3 examples/demo.py` and the
-   test suite to see the contract.
+1. Install/check out the package; run `python3 examples/purchase_demo.py`
+   (real approval screen) or `python3 examples/demo.py` (in-process
+   library walkthrough) and the test suite to see the contract.
 2. Find where the host agent takes actions. Wrap each action as a
    `ProposedMove(verb, cls, amount, diffs, evidence)` and call
    `rt.execute(...)` **before** performing the side effect. If it raises

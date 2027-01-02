@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .notation import Move, Score
+from .untrusted import quote_untrusted
 
 # Colour semantics (locked): blue routine, amber material,
 # red irreversible/prohibited, green verified.
@@ -26,9 +27,11 @@ CLASS_CHIPS = {
 TEMPLATES = {
     "en": {
         "actor": {"hu": "You", "ag": "Agent", "sy": "System"},
-        "did": "{actor} {verb}{diffs}.",
-        "proposed": "{actor} proposed to {verb_base}{diffs}.",
-        "failed": "{actor} failed to {verb_base}{diffs}.",
+        "did": "{actor} {verb}{amount}{diffs}.",
+        "asked": "{actor} asked to {verb_base}{amount}{diffs}.",
+        "tried": "{actor} tried to {verb_base}{amount}{diffs}.",
+        "proposed": "{actor} proposed to {verb_base}{amount}{diffs}.",
+        "failed": "{actor} failed to {verb_base}{amount}{diffs}.",
         "diff_set": " ({key}: {value})",
         "diff_change": " ({key}: {old} to {new})",
         "diff_delta": " ({key} {delta})",
@@ -36,6 +39,22 @@ TEMPLATES = {
         "gate_no": " Rejected by {decider}.",
         "gate_esc": " Escalated by {decider} for renegotiation.",
         "gate_pending": " Waiting for approval.",
+        "nothing": " Nothing was paid.",
+        "nothing_bought": " Nothing was bought.",
+        "nothing_done": " Nothing was done.",
+        "blocked_forbidden": " Blocked: not allowed by the rules.",
+        "blocked_budget": " Blocked: over the remaining budget of {remain}.",
+        "blocked_deadline": " Blocked: the deadline has passed.",
+        "blocked_revoked": " Blocked: the mandate was revoked.",
+        "blocked_other": " Blocked: {reason}.",
+        "pause_velocity": " Paused: {detail}.",
+        "pause_duplicate": " Paused: same payee and amount within {window}.",
+        "pause_unknown_payee": " Paused: payee unknown.",
+        "pause_new_payee": " Paused: first payment to a payee that is not on the allowlist.",
+        "pause_payee_cap": " Paused: this payment would pass the per-payee cap.",
+        "pause_daily_cap": " Paused: this payment would pass the daily cap.",
+        "pause_tool_changed": " Paused: this tool's name, description, or schema changed.",
+        "pause_other": " Paused: {reason}.",
         "verified": " Verified by {who}.",
         "claimed": " Claimed by {who}, not yet verified.",
         "blunder": " Flagged: small change, huge consequence.",
@@ -45,6 +64,7 @@ TEMPLATES = {
         "claimed_chip": "claimed, unverified",
         "gate_chip": "your approval needed",
         "approved_chip": "approved by {decider}",
+        "blocked_chip": "blocked",
         "class_corrected": " Agent claimed {claimed}; host registry class applies.",
         "class_corrected_chip": "class corrected",
         "unregistered": " Verb not in host registry; treated as irreversible.",
@@ -76,6 +96,9 @@ VERB_PHRASES = {
     "receive-quotes": "received quotes",
     "hold-slot": "held the slot",
     "pay-deposit": "paid the deposit",
+    "pay": "paid",
+    "list-suppliers": "listed suppliers",
+    "request-quote": "requested a quote",
     "confirm-delivery": "confirmed delivery",
     "verify": "verified the outcome",
     "backup-vendor": "lined up the backup vendor",
@@ -92,28 +115,100 @@ VERB_PHRASES = {
     "resign": "stopped the work (kill switch)",
 }
 
+ASK_PHRASES = {
+    "pay": "pay",
+    "pay-deposit": "pay the deposit",
+    "send-email": "send email",
+    "send-message": "send the message",
+    "hold-slot": "hold the slot",
+    "confirm-delivery": "confirm delivery",
+    "list-suppliers": "list suppliers",
+    "request-quote": "request a quote",
+}
+
 
 def _humanise(verb: str) -> str:
     if verb in VERB_PHRASES:
         return VERB_PHRASES[verb]
     words = verb.replace("-", " ").split()
-    # sensible fallback: past-tense-ish first word
     if words and not words[0].endswith(("ed", "d")):
         words[0] = words[0] + ("d" if words[0].endswith("e") else "ed")
     return " ".join(words)
 
 
+def _ask_phrase(verb: str) -> str:
+    if verb in ASK_PHRASES:
+        return ASK_PHRASES[verb]
+    return verb.replace("-", " ")
+
+
+def indian_group(n: float) -> str:
+    """Indian digit grouping: 46000 -> 46,000; 1234567 -> 12,34,567."""
+    sign = "-" if n < 0 else ""
+    n = abs(n)
+    whole = int(n)
+    frac = n - whole
+    digits = str(whole)
+    if len(digits) <= 3:
+        grouped = digits
+    else:
+        head, tail = digits[:-3], digits[-3:]
+        parts = []
+        while len(head) > 2:
+            parts.append(head[-2:])
+            head = head[:-2]
+        if head:
+            parts.append(head)
+        grouped = ",".join(reversed(parts)) + "," + tail
+    if frac:
+        grouped += f"{frac:.2f}"[1:]
+    return sign + grouped
+
+
+def format_amount(amount: float, currency: str | None = None) -> str:
+    if currency == "INR":
+        if float(amount).is_integer():
+            return "₹" + indian_group(int(amount))
+        return "₹" + indian_group(amount)
+    if float(amount).is_integer():
+        return f"{int(amount):,}"
+    return f"{amount:,.2f}"
+
+
+def _amount_of(mv: Move) -> float | None:
+    for tok in list(mv.diffs) + list(mv.extra):
+        if tok.startswith("amount="):
+            try:
+                return float(tok.split("=", 1)[1])
+            except ValueError:
+                return None
+    return None
+
+
+def _remain_of(mv: Move) -> float | None:
+    for tok in list(mv.diffs) + list(mv.extra):
+        if tok.startswith("remain="):
+            try:
+                return float(tok.split("=", 1)[1])
+            except ValueError:
+                return None
+    return None
+
+
 def _diff_phrase(tpl: dict, diffs: list[str]) -> str:
     out = []
     for d in diffs:
+        if d.startswith(("amount=", "remain=", "window=", "detail=")):
+            continue
         if ":" in d and ">" in d:
             key, rest = d.split(":", 1)
             old, new = rest.split(">", 1)
-            out.append(tpl["diff_change"].format(key=key, old=old, new=new))
+            out.append(tpl["diff_change"].format(
+                key=key, old=quote_untrusted(old), new=quote_untrusted(new)))
         elif "=" in d:
             key, value = d.split("=", 1)
-            out.append(tpl["diff_set"].format(key=key, value=value))
-        else:  # key+N / key-N
+            out.append(tpl["diff_set"].format(key=key, value=quote_untrusted(value)))
+        else:
             for i, ch in enumerate(d):
                 if ch in "+-" and i > 0:
                     out.append(tpl["diff_delta"].format(key=d[:i], delta=d[i:]))
@@ -121,26 +216,89 @@ def _diff_phrase(tpl: dict, diffs: list[str]) -> str:
     return "".join(out)
 
 
+def _did_not_happen(mv: Move) -> bool:
+    if mv.blocked:
+        return True
+    if mv.outcome == "fail":
+        return True
+    if mv.gate and mv.gate.get("decision") == "no":
+        return True
+    if mv.outcome == "proposed":
+        return True
+    return False
+
+
+_PAID_VERBS = frozenset({"pay", "pay-deposit", "refund"})
+_BOUGHT_VERBS = frozenset({"book", "buy", "buy-small"})
+
+
+def _nothing_sentence(tpl: dict, verb: str) -> str:
+    if verb in _BOUGHT_VERBS:
+        return tpl["nothing_bought"]
+    if verb in _PAID_VERBS:
+        return tpl["nothing"]
+    return tpl["nothing_done"]
+
+
+def _pause_sentence(tpl: dict, mv: Move) -> str:
+    if mv.pause == "velocity":
+        detail = "payment rate limit"
+        for tok in mv.diffs:
+            if tok.startswith("detail="):
+                detail = tok.split("=", 1)[1].replace("-", " ")
+        return tpl["pause_velocity"].format(detail=detail)
+    if mv.pause == "duplicate":
+        window = "10 minutes"
+        for tok in mv.diffs:
+            if tok.startswith("window="):
+                window = tok.split("=", 1)[1].replace("-", " ")
+        return tpl["pause_duplicate"].format(window=window)
+    if mv.pause == "new-payee":
+        return tpl["pause_new_payee"]
+    if mv.pause == "unknown-payee":
+        return tpl["pause_unknown_payee"]
+    if mv.pause == "payee-cap":
+        return tpl["pause_payee_cap"]
+    if mv.pause == "daily-cap":
+        return tpl["pause_daily_cap"]
+    if mv.pause == "tool-changed":
+        return tpl["pause_tool_changed"]
+    return tpl["pause_other"].format(reason=mv.pause)
+
+
 def render_move(mv: Move, locale: str = "en",
-                actor_names: dict | None = None) -> RenderedMove:
+                actor_names: dict | None = None,
+                currency: str | None = None) -> RenderedMove:
     """Render one parsed Move as sentence + chips. Pure and deterministic."""
     tpl = TEMPLATES[locale]
     names = {**tpl["actor"], **(actor_names or {})}
     actor = names.get(mv.actor, mv.actor)
     diffs = _diff_phrase(tpl, mv.diffs)
-    verb_base = mv.verb.replace("-", " ")
-    if mv.outcome == "fail":
-        sentence = tpl["failed"].format(actor=actor, verb_base=verb_base, diffs=diffs)
-    elif mv.outcome == "proposed":
-        sentence = tpl["proposed"].format(actor=actor, verb_base=verb_base, diffs=diffs)
+    amount_val = _amount_of(mv)
+    amount = ""
+    if amount_val:
+        amount = " " + format_amount(amount_val, currency)
+    verb_base = _ask_phrase(mv.verb)
+    rejected = bool(mv.gate and mv.gate.get("decision") == "no")
+    if mv.blocked:
+        sentence = tpl["tried"].format(actor=actor, verb_base=verb_base,
+                                       amount=amount, diffs=diffs)
+    elif mv.outcome == "fail":
+        sentence = tpl["failed"].format(actor=actor, verb_base=verb_base,
+                                        amount=amount, diffs=diffs)
+    elif rejected or mv.outcome == "proposed":
+        sentence = tpl["asked"].format(actor=actor, verb_base=verb_base,
+                                       amount=amount, diffs=diffs)
     else:
         sentence = tpl["did"].format(actor=actor, verb=_humanise(mv.verb),
-                                     diffs=diffs)
+                                     amount=amount, diffs=diffs)
     chips: list[Chip] = []
     if mv.cls is not None:
         label, colour = CLASS_CHIPS[mv.cls]
         chips.append(Chip(label, colour))
-    if mv.outcome == "fail":
+    if mv.blocked:
+        chips.append(Chip(tpl["blocked_chip"], "red"))
+    elif mv.outcome == "fail":
         chips.append(Chip(tpl["failed_chip"], "red"))
     elif mv.outcome == "proposed":
         chips.append(Chip(tpl["proposed_chip"], "amber"))
@@ -158,20 +316,41 @@ def render_move(mv: Move, locale: str = "en",
         chips.append(Chip(tpl["likely"].format(pct=mv.prob[0]), "amber"))
     if mv.cum_burn is not None:
         chips.append(Chip(tpl["budget"].format(pct=mv.cum_burn), "amber"))
+    if mv.pause:
+        sentence += _pause_sentence(tpl, mv)
     if mv.gate is not None:
         decision, decider = mv.gate.get("decision"), mv.gate.get("decider")
-        if decision == "ok":
-            sentence += tpl["gate_ok"].format(decider=decider)
-            chips.append(Chip(tpl["approved_chip"].format(decider=decider), "green"))
+        decider_name = names.get(decider, decider) if decider else decider
+        if decision == "ok" and not _did_not_happen(mv):
+            sentence += tpl["gate_ok"].format(decider=decider_name)
+            chips.append(Chip(tpl["approved_chip"].format(decider=decider_name), "green"))
         elif decision == "no":
-            sentence += tpl["gate_no"].format(decider=decider)
+            sentence += tpl["gate_no"].format(decider=decider_name)
             chips.append(Chip("rejected", "red"))
         elif decision == "esc":
-            sentence += tpl["gate_esc"].format(decider=decider)
-        else:
+            sentence += tpl["gate_esc"].format(decider=decider_name)
+        elif decision != "ok":
             sentence += tpl["gate_pending"]
             chips.append(Chip(tpl["gate_chip"], "red"))
-    if mv.evidence is not None:
+    if mv.blocked:
+        remain = _remain_of(mv)
+        if mv.blocked == "forbidden":
+            sentence += tpl["blocked_forbidden"]
+        elif mv.blocked == "over-budget" and remain is not None:
+            sentence += tpl["blocked_budget"].format(
+                remain=format_amount(remain, currency))
+        elif mv.blocked == "deadline":
+            sentence += tpl["blocked_deadline"]
+        elif mv.blocked == "revoked":
+            sentence += tpl["blocked_revoked"]
+        else:
+            sentence += tpl["blocked_other"].format(reason=mv.blocked)
+    unfinished = bool(mv.blocked or mv.outcome == "fail" or rejected)
+    if unfinished:
+        sentence += _nothing_sentence(tpl, mv.verb)
+    # Evidence is shown only when the move actually ran. Rejected, blocked,
+    # and failed moves must not claim or verify anything.
+    if mv.evidence is not None and not unfinished and mv.outcome != "proposed":
         kind, who = mv.evidence
         who = who or "unknown"
         if kind == "ev":
@@ -180,6 +359,10 @@ def render_move(mv: Move, locale: str = "en",
         else:
             sentence += tpl["claimed"].format(who=who)
             chips.append(Chip(tpl["claimed_chip"], "amber"))
+    elif (mv.evidence is not None and mv.evidence[0] == "cl"
+          and mv.outcome == "proposed" and not unfinished):
+        sentence += tpl["claimed"].format(who=mv.evidence[1] or "unknown")
+        chips.append(Chip(tpl["claimed_chip"], "amber"))
     line = mv.canonical()
     if mv.sig:
         line += f" sig:{mv.sig}"
@@ -192,5 +375,6 @@ def render_move(mv: Move, locale: str = "en",
     return RenderedMove(mv.number, sentence, chips, line)
 
 
-def render_score(score: Score, locale: str = "en") -> list[RenderedMove]:
-    return [render_move(mv, locale) for mv in score.moves]
+def render_score(score: Score, locale: str = "en",
+                 currency: str | None = None) -> list[RenderedMove]:
+    return [render_move(mv, locale, currency=currency) for mv in score.moves]

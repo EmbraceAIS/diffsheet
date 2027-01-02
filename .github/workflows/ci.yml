@@ -18,5 +18,13 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Run unit tests
         run: python -m unittest discover -s tests
-      - name: Run demo
+      - name: Run injection and payment-abuse tests
+        run: python -m unittest tests.test_injection
+      - name: Run library demo
         run: python examples/demo.py
+      - name: Run MCP purchase demo
+        run: python examples/purchase_demo.py --ci --port 0
+      - name: Run token comparison
+        run: python examples/token_compare.py
+      - name: Build package
+        run: python -m pip install build && python -m build

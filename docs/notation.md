@@ -108,12 +108,14 @@ head       = actor [ "[" ( number | "?" ) "]" ] verb [ marker ] ;
 marker     = "??" | "?" | "!" | "+" | "#" ;
 field      = diff | class | claim | effects | unregistered | burn
            | cumburn | evidence | prob | gate | signal | tier | time
-           | keyframe | sig | hash ;
+           | keyframe | blocked | pause | sig | hash ;
 diff       = key ( "=" value | ":" value ">" value | ("+"|"-") number ) ;
 class      = "c" ("0"|"1"|"2"|"3") ;
 claim      = "claim:" class ;
 effects    = "fx:" ident { "," ident } ;
 unregistered = "unregistered" ;
+blocked    = "blocked:" ident ;   (* forbidden | over-budget | deadline | revoked | refused *)
+pause      = "pause:" ident ;     (* velocity | duplicate | new-payee | unknown-payee | payee-cap | daily-cap | tool-changed *)
 sig        = "sig:" hex16_to_64 ;   (* v0.2 default: 32 *)
 burn       = "b" ("+"|"-") number "%" ;
 cumburn    = "B" number "%" ;
@@ -146,7 +148,7 @@ Measured on the transactional example (same content, three encodings) — figure
 | Notation with hash chain (v0.1, 6-char hashes) | 733 | ~183 |
 | Verbose JSON equivalent | 2,174 | ~544 |
 
-v0.2 hashes and outcome tokens cost more characters than v0.1; the compactness claim is now secondary to audit strength. Honest label: **measured characters, approximated tokens, assumed screenshot cost.**
+v0.2 hashes and outcome tokens cost more characters than v0.1; the compactness claim is now secondary to audit strength. Current measured comparison for the purchase-approval task, including GPT-4o and Claude screenshot formulas, is in the README section **Token comparison** and is reproduced by `python3 examples/token_compare.py`. Honest label for the table above: **v0.1 measured characters, approximated tokens.**
 
 ## 9. Open choices (proposals, not locked)
 

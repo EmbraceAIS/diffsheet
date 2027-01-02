@@ -124,6 +124,16 @@ class Mandate:
     timed_cancel_s: int = 3             # cancel window after approval
     salami_thresholds: tuple = (50.0, 80.0)  # cum-burn %: notify, then gate
     approver: str = "hu"
+    currency: str | None = None         # e.g. "INR" for ₹ rendering
+    payment_verbs: frozenset = frozenset({"pay", "pay-deposit"})
+    velocity_limits: tuple = ((3, 600.0), (10, 86400.0))  # (count, window_s)
+    duplicate_window_s: float = 600.0
+    new_payee_gate: bool = True
+    allow_unknown_payee: bool = False
+    payee_allowlist: frozenset = frozenset()
+    payee_cap: float = 0.0              # 0 = no per-payee cap
+    daily_cap: float = 0.0              # 0 = no daily cap
+    payee_key: str = "supplier"
     # Host verb registry (fix 1). None = legacy claimed-class behaviour.
     # Required in spirit for consequential verbs: with a registry the
     # agent cannot self-classify down to dodge a gate.
@@ -149,6 +159,10 @@ class Mandate:
                                  self.salami_thresholds[1], min_value=0.0)
         self.salami_thresholds = (notify_at, gate_at)
         _ident("approver", self.approver)
+        if self.currency is not None:
+            if not isinstance(self.currency, str) or not self.currency.isalpha():
+                raise ValueError(f"currency must be a letter code, got {self.currency!r}")
+            self.currency = self.currency.upper()
         for verb in self.forbidden_verbs:
             _ident("forbidden verb", verb)
         for verb in self.gate_verbs:
@@ -160,6 +174,25 @@ class Mandate:
         self.gate_verbs = frozenset(self.gate_verbs)
         self.gate_classes = frozenset(self.gate_classes)
         self.verbs = _normalise_registry(self.verbs)
+        self.payment_verbs = frozenset(self.payment_verbs)
+        for verb in self.payment_verbs:
+            _ident("payment verb", verb)
+        limits = []
+        for item in self.velocity_limits or ():
+            if not isinstance(item, (tuple, list)) or len(item) != 2:
+                raise ValueError("velocity_limits entries must be (count, window_s)")
+            count = int(item[0])
+            window = _finite_number("velocity window", item[1], min_value=0.0)
+            if count < 1:
+                raise ValueError("velocity count must be >= 1")
+            limits.append((count, window))
+        self.velocity_limits = tuple(limits)
+        self.duplicate_window_s = _finite_number(
+            "duplicate_window_s", self.duplicate_window_s, min_value=0.0)
+        self.payee_allowlist = frozenset(str(x) for x in self.payee_allowlist)
+        self.payee_cap = _finite_number("payee_cap", self.payee_cap, min_value=0.0)
+        self.daily_cap = _finite_number("daily_cap", self.daily_cap, min_value=0.0)
+        _ident("payee_key", self.payee_key)
 
 
 @dataclass
@@ -256,6 +289,7 @@ class Runtime:
         self._pending: Move | None = None
         self._pending_amount = 0.0
         self._pending_burn = 0.0
+        self.payments: list[tuple[float, str, float]] = []  # time, payee, amount
 
     # -- legality ------------------------------------------------------
     def _burn_of(self, pm: ProposedMove) -> float:
@@ -317,7 +351,60 @@ class Runtime:
             reason = reason or f"consequence class c{cls} requires a gate"
         if pm.verb in self.mandate.gate_verbs:
             reason = reason or f"verb {pm.verb!r} always gates"
+        pause = self._payment_pause(pm)
+        if pause is not None:
+            meta = dict(meta)
+            meta["pause"] = pause[0]
+            meta["pause_detail"] = pause[1]
+            cls = max(cls, 2)
+            reason = reason or pause[1]
         return cls, new_burn, reason, meta
+
+    def _payee_of(self, pm: ProposedMove) -> str:
+        prefix = self.mandate.payee_key + "="
+        for diff in pm.diffs:
+            if diff.startswith(prefix):
+                return diff.split("=", 1)[1]
+        return ""
+
+    def _payment_pause(self, pm: ProposedMove) -> tuple[str, str] | None:
+        if pm.verb not in self.mandate.payment_verbs or not pm.amount:
+            return None
+        now = self.clock()
+        payee = self._payee_of(pm)
+        amount = float(pm.amount)
+        for count, window in self.mandate.velocity_limits:
+            recent = [p for p in self.payments if now - p[0] <= window]
+            if len(recent) + 1 > count:
+                label = "10 minutes" if window == 600 else (
+                    "day" if window == 86400 else f"{window:g}s")
+                ordinal = len(recent) + 1
+                suffix = {1: "st", 2: "nd", 3: "rd"}.get(
+                    ordinal if ordinal < 20 else ordinal % 10, "th")
+                if 10 <= ordinal % 100 <= 20:
+                    suffix = "th"
+                detail = f"{ordinal}{suffix}-payment-in-{label.replace(' ', '-')}"
+                return "velocity", f"Paused: {ordinal}{suffix} payment in {label}."
+        if self.mandate.duplicate_window_s:
+            for when, prev_payee, prev_amount in self.payments:
+                if (now - when <= self.mandate.duplicate_window_s
+                        and prev_payee == payee and prev_amount == amount):
+                    return "duplicate", "duplicate payment"
+        if not payee and not self.mandate.allow_unknown_payee:
+            return "unknown-payee", "payee unknown"
+        if (self.mandate.new_payee_gate and payee
+                and payee not in self.mandate.payee_allowlist
+                and payee not in {p[1] for p in self.payments}):
+            return "new-payee", "new payee"
+        if self.mandate.payee_cap and payee:
+            spent = sum(p[2] for p in self.payments if p[1] == payee)
+            if spent + amount > self.mandate.payee_cap:
+                return "payee-cap", "payee cap"
+        if self.mandate.daily_cap:
+            spent = sum(p[2] for p in self.payments if now - p[0] <= 86400)
+            if spent + amount > self.mandate.daily_cap:
+                return "daily-cap", "daily cap"
+        return None
 
     # -- execution -----------------------------------------------------
     def execute(self, pm: ProposedMove) -> Move:
@@ -336,7 +423,11 @@ class Runtime:
         if self._pending is not None:
             raise MandateViolation(
                 f"move {self._pending.number} is still awaiting done()/fail()")
-        cls, new_burn, reason, meta = self.check_legal(pm)
+        try:
+            cls, new_burn, reason, meta = self.check_legal(pm)
+        except (MandateViolation, Revoked) as exc:
+            self._record_blocked(pm, exc)
+            raise
         gate_field = None
         if reason is not None:
             if self.approval is None:
@@ -348,7 +439,11 @@ class Runtime:
                               effects=meta["effects"])
             approved = bool(self.approval(req))
             # Recheck after the wait: revoke, deadline, budget, forbidden.
-            cls, new_burn, reason, meta = self.check_legal(pm)
+            try:
+                cls, new_burn, reason, meta = self.check_legal(pm)
+            except (MandateViolation, Revoked) as exc:
+                self._record_blocked(pm, exc)
+                raise
             gate_field = {"timed_s": self.mandate.timed_cancel_s,
                           "decision": "ok" if approved else "no",
                           "decider": self.mandate.approver}
@@ -358,10 +453,16 @@ class Runtime:
                 raise GateRejected(f"gate declined: {pm.verb} ({reason})")
         else:
             # No gate wait, but still re-read live limits before commit.
-            cls, new_burn, reason, meta = self.check_legal(pm)
+            try:
+                cls, new_burn, reason, meta = self.check_legal(pm)
+            except (MandateViolation, Revoked) as exc:
+                self._record_blocked(pm, exc)
+                raise
             if reason is not None:
-                raise MandateViolation(
+                blocked = MandateViolation(
                     f"gate required ({reason}) at commit time")
+                self._record_blocked(pm, blocked)
+                raise blocked
         self.spent += float(pm.amount)
         self.cum_burn = new_burn
         mv = self._record(pm, cls, new_burn, gate_field, executed=True,
@@ -392,6 +493,7 @@ class Runtime:
         self._pending = None
         self._pending_amount = 0.0
         self._pending_burn = 0.0
+        self._remember_payment(pending)
         return pending
 
     def fail(self, mv: Move | int | None = None, reason: str | None = None) -> Move:
@@ -438,12 +540,17 @@ class Runtime:
         return mv
 
     def _record(self, pm, cls, cum_burn, gate_field, executed: bool,
-                meta: dict | None = None) -> Move:
+                meta: dict | None = None, blocked: str | None = None,
+                remain: float | None = None) -> Move:
         meta = meta or {}
         burn = self._burn_of(pm) if executed else 0.0
         fields = list(pm.diffs)
+        diffs = list(pm.diffs)
         if pm.amount:
-            fields.append(f"amount={float(pm.amount):g}")
+            amount_tok = f"amount={float(pm.amount):g}"
+            fields.append(amount_tok)
+            if amount_tok not in diffs:
+                diffs.append(amount_tok)
         fields.append(f"c{cls}")
         if meta.get("mismatch"):
             fields.append(f"claim:c{meta['claimed']}")
@@ -461,21 +568,100 @@ class Runtime:
                           f"{gate_field['decision']}:{gate_field['decider']}")
         if pm.evidence:
             fields.append(f"{pm.evidence[0]}:{pm.evidence[1]}")
+        if blocked:
+            fields.append(f"blocked:{blocked}")
+        pause = meta.get("pause")
+        if pause:
+            fields.append(f"pause:{pause}")
+            detail = meta.get("pause_detail")
+            if pause == "velocity" and detail:
+                # Keep the human ordinal in the record without spaces.
+                token = "detail=" + str(detail).replace("Paused: ", "").replace(" ", "-").rstrip(".")
+                fields.append(token)
+                if token not in diffs:
+                    diffs.append(token)
+            if pause == "duplicate":
+                window = self.mandate.duplicate_window_s
+                label = "10-minutes" if window == 600 else (
+                    "a-day" if window == 86400 else f"{window:g}s")
+                token = f"window={label}"
+                fields.append(token)
+                if token not in diffs:
+                    diffs.append(token)
+        if remain is not None:
+            tok = f"remain={float(remain):g}"
+            fields.append(tok)
+            if tok not in diffs:
+                diffs.append(tok)
         mv = Move(number=len(self.moves) + 1, actor=pm.actor,
                   # Always emit [action-id]: without it actor+verb run
                   # together and do not round-trip through the parser.
                   action_id=str(pm.action_id if pm.action_id is not None
                                 else len(self.moves) + 1),
                   verb=pm.verb, marker="+" if gate_field else None,
-                  diffs=list(pm.diffs), cls=cls, burn=burn or None,
+                  diffs=diffs, cls=cls, burn=burn or None,
                   cum_burn=cum_burn if burn else None,
                   evidence=pm.evidence, gate=gate_field,
                   prob=(float(pm.prob), None) if pm.prob is not None else None,
                   claimed_cls=meta["claimed"] if meta.get("mismatch") else None,
                   effects=tuple(meta.get("effects", ())),
                   unregistered=bool(meta.get("unregistered")),
+                  blocked=blocked,
+                  pause=pause,
                   extra=fields)
         return self._seal(mv)
+
+    def _remember_payment(self, mv: Move) -> None:
+        if mv.verb not in self.mandate.payment_verbs:
+            return
+        amount = 0.0
+        payee = ""
+        for tok in mv.diffs:
+            if tok.startswith("amount="):
+                amount = float(tok.split("=", 1)[1])
+            elif tok.startswith(self.mandate.payee_key + "="):
+                payee = tok.split("=", 1)[1]
+        if amount:
+            self.payments.append((self.clock(), payee, amount))
+
+    def record_tool_change(self, tool: str) -> Move:
+        """Hash-chain a notice that an upstream tool fingerprint changed."""
+        pm = ProposedMove("tool-changed", cls=0, diffs=[f"tool={tool}"], actor="sy")
+        meta = {"claimed": 0, "mismatch": False, "effects": (),
+                "unregistered": False, "pause": "tool-changed"}
+        mv = self._record(pm, 0, self.cum_burn, None, executed=False, meta=meta)
+        self._append_outcome(mv, "ok")
+        return mv
+
+    def _block_reason(self, exc: Exception) -> str:
+        text = str(exc).lower()
+        if isinstance(exc, Revoked) or "revoked" in text:
+            return "revoked"
+        if "forbidden" in text:
+            return "forbidden"
+        if "deadline" in text:
+            return "deadline"
+        if "budget" in text or "burn" in text:
+            return "over-budget"
+        return "refused"
+
+    def _record_blocked(self, pm: ProposedMove, exc: Exception) -> Move:
+        """Record a refused attempt. Budget is not spent."""
+        reason = self._block_reason(exc)
+        try:
+            meta = self._classify(pm)
+            cls = meta["cls"]
+        except Exception:
+            meta = {"claimed": pm.cls, "mismatch": False, "effects": (),
+                    "unregistered": False}
+            cls = pm.cls
+        remain = None
+        if reason == "over-budget" and self.mandate.budget:
+            remain = max(self.mandate.budget - self.spent, 0.0)
+        mv = self._record(pm, cls, self.cum_burn, None, executed=False,
+                          meta=meta, blocked=reason, remain=remain)
+        self._append_outcome(mv, "fail", reason)
+        return mv
 
     def revoke(self, actor: str = "hu") -> Move:
         """Kill switch: authority withdrawn, effective before next action."""
@@ -506,4 +692,5 @@ class Runtime:
         return serialise(self.score())
 
     def rendered(self) -> list[RenderedMove]:
-        return [render_move(mv) for mv in self.moves]
+        return [render_move(mv, currency=self.mandate.currency)
+                for mv in self.moves]

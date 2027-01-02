@@ -83,6 +83,8 @@ Mandate enforcement at the tool boundary, gate release bound atomically to diff 
 
 **Commit ordering (v0.5).** Authorising a move MUST NOT be recorded as the host having performed it. The reference runtime records a move as proposed, the host performs the side effect, then reports `N=ok` or `N=fail` (optional reason ident). Budget reserved at propose time is released on failure. A terminal result MUST NOT be written while a proposed move still awaits an outcome.
 
+**MCP tool boundary (reference integration, v0.3).** A host MAY enforce the Mandate at an MCP proxy: the agent sees the upstream tools, the proxy maps each tool to a host-registered verb, refuses forbidden or over-budget calls before the upstream is invoked, blocks consequential calls until a human decides on a local approval surface, then records done/fail from the upstream result. The proxy is still not a sandbox; upstream servers remain responsible for their own side effects.
+
 ## 4. Invariants (v0.5 draft; structure normative, values draft)
 
 ### 4.1 Cumulative accounting and Goodhart defences
@@ -140,6 +142,7 @@ Audience, form (design language/spec, component system, runtime layer, research/
 - **v0.4** (31 Dec '26): first-principles objective function and derived/convention labelling; Phase 0/0b fixes (cumulative burn, C1 notify/gate split, frequency elicitation, candidate 75% imminent entry); second-order/systems invariants (§4); conflict resolutions — interruption tiers, branch vs Gate shapes, branch semantics, two-probability joint rule, irreversibility counted once, per-class precision, red confined to audit/breach under legal-move generation, revocation as fourth intervention channel.
 - **v0.4 addendum** (31 Dec '26, post-publication review fixes, reference implementation): host verb registry owning consequence class + effects (agent claim advisory, `claim:cN` mismatch recorded, unregistered verb defaults C2/gate); optional per-line `sig:` authorship signature (HMAC-SHA256 demonstrator, Ed25519 roadmap); actor/time/revocation/branch explicitly attributes with invariant status (§2).
 - **v0.5** (1 Jan '27, trustworthiness fixes): recheck limits after Gate approval; validate inputs before recording; reject trailing text after the result; proposed → done/fail commit ordering; hash chain covers comments, variations, outcomes and the result; default hash/HMAC length 32 hex chars. Notation companion bumped to Diffsheet v0.2.
+- **v0.5 reference integration** (1 Jan '27): stdlib MCP proxy, local approval screen, offline purchase demo, and a reproducible token comparison. Spec invariants unchanged; §3.5 notes the MCP tool boundary.
 
 ## 8. Adjacent landscape notes
 

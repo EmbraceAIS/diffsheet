@@ -8,14 +8,35 @@ version = "0.2.0"
 description = "A chess-like scoresheet and rulebook for supervising AI agents"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "AGPL-3.0-or-commercial; docs CC-BY-4.0 (draft)" }
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "COMMERCIAL-LICENSE.md", "docs/LICENSE"]
 authors = [{ name = "Sunil Gowthem Kamaraj" }]
-keywords = ["ai-agents", "human-in-the-loop", "audit", "notation"]
+keywords = ["ai-agents", "human-in-the-loop", "audit", "notation", "mcp"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
+
+[project.optional-dependencies]
+# Classic MCP support is standard-library only (stdio, Streamable HTTP,
+# legacy HTTP+SSE). The extra is a stable install name and currently
+# pulls in no packages.
+mcp = []
+tokens = ["tiktoken"]
+
+[project.scripts]
+diffsheet = "diffsheet.mcp_proxy:main"
+diffsheet-mcp = "diffsheet.mcp_proxy:main"
+
+[project.urls]
+Homepage = "https://github.com/EmbraceAIS/diffsheet"
+Documentation = "https://github.com/EmbraceAIS/diffsheet/blob/main/README.md"
 
 [tool.setuptools]
 packages = ["diffsheet"]

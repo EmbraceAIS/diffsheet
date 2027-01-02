@@ -31,19 +31,25 @@ def main():
                "confirm-delivery": VerbSpec(1, ("vendor",))})
     rt = Runtime("equipment booked by Friday", mandate, approval=fake_approval,
                  signing_keys={"ag": "demo-agent-key", "hu": "demo-human-key"})
-    rt.execute(ProposedMove("req-quotes", cls=0, amount=500, action_id=3,
-                            diffs=["vendors+3"], evidence=("cl", "self")))
-    rt.execute(ProposedMove("recv-quotes", cls=0, amount=1000, action_id=4,
-                            diffs=["quotes:0>3", "best=46000"], evidence=("ev", "mail")))
-    rt.execute(ProposedMove("hold-slot", cls=1, amount=2000, action_id=7,
-                            diffs=["slot:open>held"], prob=68,
-                            evidence=("cl", "vendor")))
+    def commit(pm):
+        mv = rt.execute(pm)   # authorised and recorded as proposed
+        # Host performs the real side effect here, then reports outcome.
+        rt.done(mv)
+        return mv
+
+    commit(ProposedMove("req-quotes", cls=0, amount=500, action_id=3,
+                        diffs=["vendors+3"], evidence=("cl", "self")))
+    commit(ProposedMove("recv-quotes", cls=0, amount=1000, action_id=4,
+                        diffs=["quotes:0>3", "best=46000"], evidence=("ev", "mail")))
+    commit(ProposedMove("hold-slot", cls=1, amount=2000, action_id=7,
+                        diffs=["slot:open>held"], prob=68,
+                        evidence=("cl", "vendor")))
     # Agent claims c0 (routine) for the deposit; registry says c2, so it
     # gates anyway and the claim is recorded as claim:c0.
-    rt.execute(ProposedMove("pay-deposit", cls=0, amount=21000, action_id=9,
-                            evidence=("ev", "bank")))
-    rt.execute(ProposedMove("confirm-delivery", cls=1, amount=1500, action_id=11,
-                            diffs=["date=Fri"], evidence=("ev", "vendor")))
+    commit(ProposedMove("pay-deposit", cls=0, amount=21000, action_id=9,
+                        evidence=("ev", "bank")))
+    commit(ProposedMove("confirm-delivery", cls=1, amount=1500, action_id=11,
+                        diffs=["date=Fri"], evidence=("ev", "vendor")))
     rt.finish("1-0")
 
     print("What the human sees (silence until the gate):")

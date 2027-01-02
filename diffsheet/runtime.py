@@ -1,4 +1,4 @@
-"""Reference runtime: mandate enforcement before execution (spec v0.4).
+"""Reference runtime: mandate enforcement before execution (spec v0.5).
 
 The mandate is a move generator, not a warning system: forbidden or
 over-budget moves are rejected *before* they execute, so they never enter
@@ -19,17 +19,23 @@ or one key) and each emitted line carries `sig:` -- HMAC-SHA256 over
 canonical line + previous hash. Shared-secret demonstrator, not
 non-repudiation; Ed25519 actor keys are the roadmap.
 
+Commit ordering (v0.2): `execute` authorises a move and records it as
+proposed. The host performs the side effect, then calls `done` or
+`fail`. Budget is reserved at propose time and released on failure.
+
 This is a reference implementation for the draft spec, not a hardened
 security boundary: the host must still sandbox real side effects.
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from .notation import (EFFECTS_RE, Move, Score, chain_hash, genesis_hash,
-                       serialise, sign_move)
+from .notation import (DIFF_RE, EFFECTS_RE, IDENT_RE, RESULTS, Move, Score,
+                       chain_hash, genesis_hash, serialise, sign_move,
+                       sign_payload)
 from .render import RenderedMove, render_move
 
 
@@ -43,6 +49,31 @@ class GateRejected(Exception):
 
 class Revoked(Exception):
     """Kill switch pulled; no further moves are legal."""
+
+
+def _finite_number(name: str, value, *, min_value: float | None = None) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    if min_value is not None and value < min_value:
+        raise ValueError(f"{name} must be >= {min_value:g}, got {value!r}")
+    return value
+
+
+def _ident(name: str, value: str) -> str:
+    if not isinstance(value, str) or not IDENT_RE.match(value):
+        raise ValueError(f"{name} must be a notation ident, got {value!r}")
+    return value
+
+
+def _header_text(name: str, value: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-empty string, got {value!r}")
+    if "\n" in value or "\r" in value:
+        raise ValueError(f"{name} cannot contain newlines")
+    return value
 
 
 @dataclass(frozen=True)
@@ -70,9 +101,10 @@ def _normalise_registry(verbs) -> dict | None:
         return None
     out = {}
     for verb, spec in verbs.items():
+        _ident("registry verb", verb)
         if isinstance(spec, VerbSpec):
             out[verb] = spec
-        elif isinstance(spec, int):
+        elif isinstance(spec, int) and not isinstance(spec, bool):
             out[verb] = VerbSpec(spec)
         elif isinstance(spec, dict):
             out[verb] = VerbSpec(spec["cls"], tuple(spec.get("effects", ())))
@@ -98,6 +130,35 @@ class Mandate:
     verbs: dict | None = None
 
     def __post_init__(self):
+        self.budget = _finite_number("budget", self.budget, min_value=0.0)
+        if self.deadline_s is not None:
+            self.deadline_s = _finite_number("deadline_s", self.deadline_s,
+                                             min_value=0.0)
+        if isinstance(self.timed_cancel_s, bool) or not isinstance(self.timed_cancel_s, int):
+            raise ValueError(
+                f"timed_cancel_s must be an int >= 0, got {self.timed_cancel_s!r}")
+        if self.timed_cancel_s < 0:
+            raise ValueError(
+                f"timed_cancel_s must be an int >= 0, got {self.timed_cancel_s!r}")
+        if (not isinstance(self.salami_thresholds, (tuple, list))
+                or len(self.salami_thresholds) != 2):
+            raise ValueError("salami_thresholds must be a pair of percentages")
+        notify_at = _finite_number("salami notify threshold",
+                                   self.salami_thresholds[0], min_value=0.0)
+        gate_at = _finite_number("salami gate threshold",
+                                 self.salami_thresholds[1], min_value=0.0)
+        self.salami_thresholds = (notify_at, gate_at)
+        _ident("approver", self.approver)
+        for verb in self.forbidden_verbs:
+            _ident("forbidden verb", verb)
+        for verb in self.gate_verbs:
+            _ident("gate verb", verb)
+        for cls in self.gate_classes:
+            if cls not in (0, 1, 2, 3):
+                raise ValueError(f"gate class must be c0-c3, got {cls!r}")
+        self.forbidden_verbs = frozenset(self.forbidden_verbs)
+        self.gate_verbs = frozenset(self.gate_verbs)
+        self.gate_classes = frozenset(self.gate_classes)
         self.verbs = _normalise_registry(self.verbs)
 
 
@@ -131,12 +192,45 @@ class GateRequest:
 ApprovalCallback = Callable[[GateRequest], bool]
 
 
+def _validate_proposed(pm: ProposedMove) -> None:
+    """Reject anything that cannot be recorded and round-tripped."""
+    _ident("verb", pm.verb)
+    _ident("actor", pm.actor)
+    if isinstance(pm.cls, bool) or pm.cls not in (0, 1, 2, 3):
+        raise ValueError(f"cls must be c0-c3, got {pm.cls!r}")
+    _finite_number("amount", pm.amount, min_value=0.0)
+    if pm.burn_pct is not None:
+        _finite_number("burn_pct", pm.burn_pct)
+    if pm.prob is not None:
+        prob = _finite_number("prob", pm.prob, min_value=0.0)
+        if prob > 100.0:
+            raise ValueError(f"prob must be between 0 and 100, got {pm.prob!r}")
+    if pm.action_id is not None:
+        if isinstance(pm.action_id, bool) or not isinstance(pm.action_id, int) \
+                or pm.action_id < 0:
+            raise ValueError(f"action_id must be an int >= 0, got {pm.action_id!r}")
+    if not isinstance(pm.diffs, (list, tuple)):
+        raise ValueError(f"diffs must be a list of notation tokens, got {pm.diffs!r}")
+    for tok in pm.diffs:
+        if not isinstance(tok, str) or not DIFF_RE.match(tok):
+            raise ValueError(
+                f"diff {tok!r} is not a round-trippable notation token")
+    if pm.evidence is not None:
+        if (not isinstance(pm.evidence, (tuple, list)) or len(pm.evidence) != 2
+                or pm.evidence[0] not in ("ev", "cl")):
+            raise ValueError(
+                f"evidence must be ('ev'|'cl', ident), got {pm.evidence!r}")
+        _ident("evidence source", pm.evidence[1])
+
+
 class Runtime:
     def __init__(self, outcome: str, mandate: Mandate,
                  approval: ApprovalCallback | None = None,
                  outcome_id: str = "outcome@v1", mandate_id: str = "m1@v1",
                  clock: Callable[[], float] = time.monotonic,
                  signing_keys=None):
+        if not isinstance(mandate, Mandate):
+            raise ValueError("mandate must be a Mandate")
         self.mandate = mandate
         self.approval = approval
         # One key, or {actor: key}; None = unsigned lines (still parse).
@@ -147,21 +241,28 @@ class Runtime:
         self.cum_burn = 0.0
         self.revoked = False
         self.result: str | None = None
+        self.result_hash: str | None = None
+        outcome = _header_text("outcome", outcome)
+        outcome_id = _header_text("outcome_id", outcome_id)
+        mandate_id = _header_text("mandate_id", mandate_id)
         self.headers = [
-            ("Diffsheet", "0.1"),
+            ("Diffsheet", "0.2"),
             ("Outcome", f"{outcome_id} {outcome}"),
             ("Mandate", f"{mandate_id} budget<={mandate.budget:g}"),
             ("Actors", "hu=principal ag=agent sy=system root=hu"),
         ]
         self.moves: list[Move] = []
         self._prev_hash = genesis_hash(Score(self.headers, []))
+        self._pending: Move | None = None
+        self._pending_amount = 0.0
+        self._pending_burn = 0.0
 
     # -- legality ------------------------------------------------------
     def _burn_of(self, pm: ProposedMove) -> float:
         if pm.burn_pct is not None:
-            return pm.burn_pct
+            return float(pm.burn_pct)
         if self.mandate.budget and pm.amount:
-            return pm.amount / self.mandate.budget * 100.0
+            return float(pm.amount) / self.mandate.budget * 100.0
         return 0.0
 
     def _classify(self, pm: ProposedMove) -> dict:
@@ -185,6 +286,7 @@ class Runtime:
 
         Raises MandateViolation/Revoked before anything executes.
         """
+        _validate_proposed(pm)
         if self.revoked:
             raise Revoked("mandate revoked (kill switch); no legal moves")
         if pm.verb in self.mandate.forbidden_verbs:
@@ -219,11 +321,21 @@ class Runtime:
 
     # -- execution -----------------------------------------------------
     def execute(self, pm: ProposedMove) -> Move:
-        """Check legality, gate if required, then record the move.
+        """Check legality, gate if required, then record the move as proposed.
 
-        The host performs the real side effect only after this returns
-        without raising (or binds it inside its approval flow).
+        Limits and permission are rechecked after the approval callback
+        returns, immediately before the move is committed. The host
+        performs the real side effect after this returns, then calls
+        `done` or `fail` so the record matches what actually happened.
+        `propose` is an alias of this method.
+
+        Breaking change (v0.2): a successful `execute` no longer means
+        the move is done. Call `done(move)` after the host succeeds.
         """
+        _validate_proposed(pm)
+        if self._pending is not None:
+            raise MandateViolation(
+                f"move {self._pending.number} is still awaiting done()/fail()")
         cls, new_burn, reason, meta = self.check_legal(pm)
         gate_field = None
         if reason is not None:
@@ -235,6 +347,8 @@ class Runtime:
                               class_mismatch=meta["mismatch"],
                               effects=meta["effects"])
             approved = bool(self.approval(req))
+            # Recheck after the wait: revoke, deadline, budget, forbidden.
+            cls, new_burn, reason, meta = self.check_legal(pm)
             gate_field = {"timed_s": self.mandate.timed_cancel_s,
                           "decision": "ok" if approved else "no",
                           "decider": self.mandate.approver}
@@ -242,10 +356,73 @@ class Runtime:
                 self._record(pm, cls, new_burn, gate_field, executed=False,
                              meta=meta)
                 raise GateRejected(f"gate declined: {pm.verb} ({reason})")
-        self.spent += pm.amount
+        else:
+            # No gate wait, but still re-read live limits before commit.
+            cls, new_burn, reason, meta = self.check_legal(pm)
+            if reason is not None:
+                raise MandateViolation(
+                    f"gate required ({reason}) at commit time")
+        self.spent += float(pm.amount)
         self.cum_burn = new_burn
-        return self._record(pm, cls, new_burn, gate_field, executed=True,
-                            meta=meta)
+        mv = self._record(pm, cls, new_burn, gate_field, executed=True,
+                          meta=meta)
+        mv.outcome = "proposed"
+        self._pending = mv
+        self._pending_amount = float(pm.amount)
+        self._pending_burn = self._burn_of(pm)
+        return mv
+
+    propose = execute
+
+    def _resolve_pending(self, mv: Move | int | None) -> Move:
+        if self._pending is None:
+            raise MandateViolation("no proposed move is awaiting an outcome")
+        if mv is None:
+            return self._pending
+        number = mv.number if isinstance(mv, Move) else int(mv)
+        if number != self._pending.number:
+            raise MandateViolation(
+                f"outcome is for move {number}, pending is {self._pending.number}")
+        return self._pending
+
+    def done(self, mv: Move | int | None = None) -> Move:
+        """Host reports the proposed move succeeded."""
+        pending = self._resolve_pending(mv)
+        self._append_outcome(pending, "ok")
+        self._pending = None
+        self._pending_amount = 0.0
+        self._pending_burn = 0.0
+        return pending
+
+    def fail(self, mv: Move | int | None = None, reason: str | None = None) -> Move:
+        """Host reports the proposed move failed; reserved budget is released."""
+        pending = self._resolve_pending(mv)
+        if reason is not None:
+            _ident("fail reason", reason)
+        self.spent -= self._pending_amount
+        self.cum_burn -= self._pending_burn
+        if self.spent < 0:
+            self.spent = 0.0
+        if self.cum_burn < 0:
+            self.cum_burn = 0.0
+        self._append_outcome(pending, "fail", reason)
+        self._pending = None
+        self._pending_amount = 0.0
+        self._pending_burn = 0.0
+        return pending
+
+    def _append_outcome(self, mv: Move, status: str,
+                        reason: str | None = None) -> None:
+        mv.outcome = status
+        mv.outcome_reason = reason
+        payload = mv.outcome_payload()
+        prev = self._prev_hash
+        mv.outcome_hash = chain_hash(prev, payload)
+        key = (self.signing_keys.get(mv.actor)
+               if isinstance(self.signing_keys, dict) else self.signing_keys)
+        if key is not None:
+            mv.outcome_sig = sign_payload(key, prev, payload)
+        self._prev_hash = mv.outcome_hash
 
     def _seal(self, mv: Move) -> Move:
         """Hash-chain the move and sign it if a key exists for its actor."""
@@ -266,7 +443,7 @@ class Runtime:
         burn = self._burn_of(pm) if executed else 0.0
         fields = list(pm.diffs)
         if pm.amount:
-            fields.append(f"amount={pm.amount:g}")
+            fields.append(f"amount={float(pm.amount):g}")
         fields.append(f"c{cls}")
         if meta.get("mismatch"):
             fields.append(f"claim:c{meta['claimed']}")
@@ -278,7 +455,7 @@ class Runtime:
             fields.append(f"b{burn:+g}%")
             fields.append(f"B{cum_burn:g}%")
         if pm.prob is not None:
-            fields.append(f"p{pm.prob:g}%")
+            fields.append(f"p{float(pm.prob):g}%")
         if gate_field:
             fields.append(f"G{gate_field['timed_s']}s="
                           f"{gate_field['decision']}:{gate_field['decider']}")
@@ -293,7 +470,7 @@ class Runtime:
                   diffs=list(pm.diffs), cls=cls, burn=burn or None,
                   cum_burn=cum_burn if burn else None,
                   evidence=pm.evidence, gate=gate_field,
-                  prob=(pm.prob, None) if pm.prob is not None else None,
+                  prob=(float(pm.prob), None) if pm.prob is not None else None,
                   claimed_cls=meta["claimed"] if meta.get("mismatch") else None,
                   effects=tuple(meta.get("effects", ())),
                   unregistered=bool(meta.get("unregistered")),
@@ -302,6 +479,7 @@ class Runtime:
 
     def revoke(self, actor: str = "hu") -> Move:
         """Kill switch: authority withdrawn, effective before next action."""
+        _ident("actor", actor)
         mv = Move(number=len(self.moves) + 1, actor=actor, action_id="0",
                   verb="resign", cls=0, evidence=("ev", actor),
                   extra=["c0", f"ev:{actor}"])
@@ -310,11 +488,19 @@ class Runtime:
         return mv
 
     def finish(self, result: str = "1-0") -> None:
+        if result not in RESULTS:
+            raise ValueError(f"result must be one of {sorted(RESULTS)}, got {result!r}")
+        if self._pending is not None and result != "*":
+            raise MandateViolation(
+                f"move {self._pending.number} is still awaiting done()/fail()")
         self.result = result
+        self.result_hash = chain_hash(self._prev_hash, result)
 
     # -- outputs -------------------------------------------------------
     def score(self) -> Score:
-        return Score(self.headers, self.moves, self.result)
+        score = Score(self.headers, self.moves, self.result)
+        score.result_hash = self.result_hash
+        return score
 
     def score_text(self) -> str:
         return serialise(self.score())

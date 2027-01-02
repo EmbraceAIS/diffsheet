@@ -27,6 +27,8 @@ TEMPLATES = {
     "en": {
         "actor": {"hu": "You", "ag": "Agent", "sy": "System"},
         "did": "{actor} {verb}{diffs}.",
+        "proposed": "{actor} proposed to {verb_base}{diffs}.",
+        "failed": "{actor} failed to {verb_base}{diffs}.",
         "diff_set": " ({key}: {value})",
         "diff_change": " ({key}: {old} to {new})",
         "diff_delta": " ({key} {delta})",
@@ -47,6 +49,8 @@ TEMPLATES = {
         "class_corrected_chip": "class corrected",
         "unregistered": " Verb not in host registry; treated as irreversible.",
         "unregistered_chip": "unregistered verb",
+        "proposed_chip": "proposed, awaiting outcome",
+        "failed_chip": "failed",
     }
 }
 
@@ -123,12 +127,23 @@ def render_move(mv: Move, locale: str = "en",
     tpl = TEMPLATES[locale]
     names = {**tpl["actor"], **(actor_names or {})}
     actor = names.get(mv.actor, mv.actor)
-    sentence = tpl["did"].format(actor=actor, verb=_humanise(mv.verb),
-                                 diffs=_diff_phrase(tpl, mv.diffs))
+    diffs = _diff_phrase(tpl, mv.diffs)
+    verb_base = mv.verb.replace("-", " ")
+    if mv.outcome == "fail":
+        sentence = tpl["failed"].format(actor=actor, verb_base=verb_base, diffs=diffs)
+    elif mv.outcome == "proposed":
+        sentence = tpl["proposed"].format(actor=actor, verb_base=verb_base, diffs=diffs)
+    else:
+        sentence = tpl["did"].format(actor=actor, verb=_humanise(mv.verb),
+                                     diffs=diffs)
     chips: list[Chip] = []
     if mv.cls is not None:
         label, colour = CLASS_CHIPS[mv.cls]
         chips.append(Chip(label, colour))
+    if mv.outcome == "fail":
+        chips.append(Chip(tpl["failed_chip"], "red"))
+    elif mv.outcome == "proposed":
+        chips.append(Chip(tpl["proposed_chip"], "amber"))
     if mv.marker == "??":
         sentence += tpl["blunder"]
         chips.append(Chip("blunder risk", "red"))
@@ -170,6 +185,10 @@ def render_move(mv: Move, locale: str = "en",
         line += f" sig:{mv.sig}"
     if mv.hash:
         line += f" ^{mv.hash}"
+    if mv.outcome in ("ok", "fail"):
+        line += f" {mv.number}={mv.outcome}"
+        if mv.outcome_reason:
+            line += f":{mv.outcome_reason}"
     return RenderedMove(mv.number, sentence, chips, line)
 
 

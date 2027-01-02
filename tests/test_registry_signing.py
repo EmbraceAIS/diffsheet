@@ -27,6 +27,7 @@ class TestVerbRegistry(unittest.TestCase):
         rt = make_runtime(approval=lambda req: seen.append(req) or True)
         mv = rt.execute(ProposedMove("pay-deposit", cls=0, amount=21000,
                                      evidence=("ev", "bank")))
+        rt.done(mv)
         self.assertEqual(len(seen), 1)               # gated anyway
         self.assertEqual(seen[0].effective_cls, 2)
         self.assertEqual(seen[0].claimed_cls, 0)
@@ -42,6 +43,7 @@ class TestVerbRegistry(unittest.TestCase):
     def test_mismatch_visible_in_rendering(self):
         rt = make_runtime()
         mv = rt.execute(ProposedMove("pay-deposit", cls=0, amount=21000))
+        rt.done(mv)
         r = render_move(mv)
         self.assertIn("Agent claimed routine", r.sentence)
         self.assertIn(("class corrected", "amber"),
@@ -52,6 +54,7 @@ class TestVerbRegistry(unittest.TestCase):
     def test_matching_claim_records_no_claim_field(self):
         rt = make_runtime()
         mv = rt.execute(ProposedMove("req-quotes", cls=0, amount=500))
+        rt.done(mv)
         self.assertIsNone(mv.claimed_cls)
         self.assertNotIn("claim:", rt.score_text())
 
@@ -59,6 +62,7 @@ class TestVerbRegistry(unittest.TestCase):
         seen = []
         rt = make_runtime(approval=lambda req: seen.append(req) or True)
         mv = rt.execute(ProposedMove("wire-money", cls=0, amount=100))
+        rt.done(mv)
         self.assertEqual(len(seen), 1)
         self.assertIn("not in host registry", seen[0].reason)
         self.assertEqual(mv.cls, 2)
@@ -72,6 +76,7 @@ class TestVerbRegistry(unittest.TestCase):
         rt = Runtime("job", Mandate(budget=50000),
                      approval=lambda req: gates.append(req) or True)
         mv = rt.execute(ProposedMove("anything", cls=0, amount=100))
+        rt.done(mv)
         self.assertEqual(gates, [])
         self.assertEqual(mv.cls, 0)
         self.assertFalse(mv.unregistered)
@@ -87,10 +92,12 @@ class TestSignatures(unittest.TestCase):
     def signed_runtime(self):
         rt = make_runtime(signing_keys={"ag": "agent-secret",
                                         "hu": "human-secret"})
-        rt.execute(ProposedMove("req-quotes", cls=0, amount=500,
-                                evidence=("cl", "self")))
-        rt.execute(ProposedMove("pay-deposit", cls=0, amount=21000,
-                                evidence=("ev", "bank")))
+        mv = rt.execute(ProposedMove("req-quotes", cls=0, amount=500,
+                                     evidence=("cl", "self")))
+        rt.done(mv)
+        mv = rt.execute(ProposedMove("pay-deposit", cls=0, amount=21000,
+                                     evidence=("ev", "bank")))
+        rt.done(mv)
         rt.finish("1-0")
         return rt
 
@@ -118,7 +125,8 @@ class TestSignatures(unittest.TestCase):
 
     def test_unsigned_lines_still_parse_and_verify_as_unsigned(self):
         rt = make_runtime()  # no signing keys
-        rt.execute(ProposedMove("req-quotes", cls=0, amount=500))
+        mv = rt.execute(ProposedMove("req-quotes", cls=0, amount=500))
+        rt.done(mv)
         score = parse(rt.score_text())
         validate(score)
         self.assertEqual(verify_signatures(score, {"ag": "k"}),
@@ -126,7 +134,8 @@ class TestSignatures(unittest.TestCase):
 
     def test_sign_score_api_and_unknown_field_still_rejected(self):
         rt = make_runtime()
-        rt.execute(ProposedMove("req-quotes", cls=0, amount=500))
+        mv = rt.execute(ProposedMove("req-quotes", cls=0, amount=500))
+        rt.done(mv)
         score = sign_score(parse(rt.score_text()), "one-key")
         self.assertEqual(verify_signatures(score, "one-key")["signed"], 1)
         with self.assertRaises(NotationError):

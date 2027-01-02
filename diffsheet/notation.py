@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Diffsheet notation parser/validator (v0.1 draft).
+"""Diffsheet notation parser/validator (v0.2 draft).
 
 Stdlib only. Parses a PGN-like score of numbered
 moves (each move a Diff), validates grammar, hash chain, cumulative
-mandate burn, and legibility rules from spec v0.4 (choice-as-signal
+mandate burn, and legibility rules from spec v0.5 (choice-as-signal
 decoded/logged and disabled for consequential actions; unknown fields
 are errors, so nothing semantic can hide in unparsed text).
+
+v0.2: default hashes are 32 hex chars (128-bit) and HMAC signatures
+32 hex chars; comments, variations, outcome lines and the result token
+are covered by the chain. A compact 6-char display form is available
+via compact_hash(); the record itself stores the full default length.
+Legacy 6-char hashes and 16-char signatures still parse.
 """
 from __future__ import annotations
 
@@ -30,14 +36,15 @@ PROB_RE = re.compile(r"^p(\d+(?:\.\d+)?)%(?:-(\d+(?:\.\d+)?)%)?$")
 GATE_RE = re.compile(
     r"^G(?:(\d+)s)?(?:=(ok|no|esc):([a-z][a-z0-9_-]*))?$"
 )
-HASH_RE = re.compile(r"^\^([0-9a-f]{6})$")
+# v0.2 default is 32 hex chars; 6..64 accepted so legacy scores still parse.
+HASH_RE = re.compile(r"^\^([0-9a-f]{6,64})$")
 # Host-registry fields (fix 1): agent's claimed class when it disagreed
 # with the host registry, declared effects, unregistered-verb flag.
 CLAIM_RE = re.compile(r"^claim:c([0-3])$")
 EFFECTS_RE = re.compile(r"^fx:([a-z][a-z0-9_-]*(?:,[a-z][a-z0-9_-]*)*)$")
 UNREGISTERED = "unregistered"
-# Authorship signature (fix 2): truncated HMAC-SHA256, 16 hex chars.
-SIG_RE = re.compile(r"^sig:([0-9a-f]{16})$")
+# Authorship signature: HMAC-SHA256. v0.2 default 32 hex; 16..64 accepted.
+SIG_RE = re.compile(r"^sig:([0-9a-f]{16,64})$")
 SIGNAL_RE = re.compile(r"^s(\d+)$")
 TIER_RE = re.compile(r"^t:([dnga])$")  # digest, notify, gate, alarm
 TIME_RE = re.compile(r"^@(\S+)$")
@@ -46,7 +53,17 @@ COLLAPSE_RE = re.compile(r"^x(\d+(?:\.\d+)?)%$")
 DIFF_RE = re.compile(
     r"^[a-z][a-z0-9_.-]*(?:[+-]\d+(?:\.\d+)?|=[^=\s]+|:[^>\s]+>[^>\s]+)$"
 )
+# Host-reported outcome of a previously recorded move: 1=ok / 1=fail / 1=fail:timeout
+OUTCOME_RE = re.compile(
+    r"^(\d+)=(ok|fail)(?::([a-z][a-z0-9_-]*))?$"
+)
 SPECIAL_VERBS = {"resign", "draw", "keyframe", "wait", "heartbeat", "resync"}
+IDENT_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+
+# Default lengths (v0.2). Compact display uses COMPACT_HASH_LEN.
+HASH_HEX_LEN = 32
+SIG_HEX_LEN = 32
+COMPACT_HASH_LEN = 6
 
 
 class NotationError(ValueError):
@@ -79,8 +96,15 @@ class Move:
     comments: list[str] = field(default_factory=list)
     variations: list["Variation"] = field(default_factory=list)
     extra: list[str] = field(default_factory=list)  # ordered raw fields
+    # Host-reported outcome (v0.2). None = not reported (legacy scores
+    # treat this as done; runtime v0.2 treats it as proposed/pending).
+    outcome: str | None = None          # "ok" | "fail"
+    outcome_reason: str | None = None
+    outcome_hash: str | None = None
+    outcome_sig: str | None = None
 
     def canonical(self) -> str:
+        """Head + fields, excluding hash/sig (those seal the line)."""
         head = f"{self.number}. {self.actor}"
         if self.action_id is not None:
             head += f"[{self.action_id}]"
@@ -91,6 +115,23 @@ class Move:
                 continue
             parts.append(_normalise(tok))
         return " ".join(parts)
+
+    def hash_payload(self) -> str:
+        """Canonical move plus comments and variations (v0.2 chain coverage)."""
+        parts = [self.canonical()]
+        for c in self.comments:
+            parts.append("{" + c.replace("}", "\\}") + "}")
+        for var in self.variations:
+            parts.append(_serialise_variation(var, seals=False))
+        return " ".join(parts)
+
+    def outcome_payload(self) -> str | None:
+        if self.outcome not in ("ok", "fail"):
+            return None
+        tok = f"{self.number}={self.outcome}"
+        if self.outcome_reason:
+            tok += f":{self.outcome_reason}"
+        return tok
 
 
 @dataclass
@@ -105,6 +146,7 @@ class Score:
     headers: list[tuple[str, str]]
     moves: list[Move]
     result: str | None = None
+    result_hash: str | None = None
 
     def header(self, key: str) -> str | None:
         for k, v in self.headers:
@@ -125,6 +167,27 @@ def _normalise(tok: str) -> str:
         hi = f"-{float(m.group(2)):g}%" if m.group(2) else ""
         return f"p{float(m.group(1)):g}%{hi}"
     return tok
+
+
+def compact_hash(h: str, n: int = COMPACT_HASH_LEN) -> str:
+    """Short display form of a hash. The record stores the full default."""
+    return h[:n]
+
+
+def escape_header(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def unescape_header(value: str) -> str:
+    out, i, n = [], 0, len(value)
+    while i < n:
+        if value[i] == "\\" and i + 1 < n:
+            out.append(value[i + 1])
+            i += 2
+        else:
+            out.append(value[i])
+            i += 1
+    return "".join(out)
 
 
 def _tokenise(text: str) -> list[tuple[str, str]]:
@@ -163,6 +226,7 @@ def _tokenise(text: str) -> list[tuple[str, str]]:
 class _Parser:
     def __init__(self, toks):
         self.toks, self.i = toks, 0
+        self.result_hash = None
 
     def peek(self):
         return self.toks[self.i] if self.i < len(self.toks) else (None, None)
@@ -185,9 +249,57 @@ class _Parser:
             if kind == "WORD" and val in RESULTS:
                 if not top:
                     raise NotationError("result token inside variation")
-                result = val; self.next(); break
+                result = val
+                self.next()
+                kind, val = self.peek()
+                if kind == "WORD" and HASH_RE.match(val or ""):
+                    if not top:
+                        raise NotationError("result hash inside variation")
+                    self.result_hash = HASH_RE.match(val).group(1)
+                    self.next()
+                kind, val = self.peek()
+                if kind is not None:
+                    raise NotationError(
+                        f"unexpected text after result {result!r}: {val!r}")
+                break
+            if kind == "WORD" and OUTCOME_RE.match(val or ""):
+                if not moves:
+                    raise NotationError(f"outcome {val!r} has no preceding move")
+                self._attach_outcome(moves[-1], val)
+                continue
             moves.append(self.parse_move())
         return moves, result
+
+    def _attach_outcome(self, mv: Move, tok: str) -> None:
+        self.next()
+        m = OUTCOME_RE.match(tok)
+        number, status, reason = int(m.group(1)), m.group(2), m.group(3)
+        if number != mv.number:
+            raise NotationError(
+                f"outcome {tok!r} does not match preceding move {mv.number}")
+        if mv.outcome is not None:
+            raise NotationError(f"move {mv.number}: duplicate outcome")
+        mv.outcome, mv.outcome_reason = status, reason
+        # Optional sig/hash seals on the outcome token.
+        while True:
+            kind, val = self.peek()
+            if kind != "WORD" or not val:
+                break
+            if SIG_RE.match(val):
+                if mv.outcome_sig is not None:
+                    raise NotationError(
+                        f"move {mv.number}: duplicate outcome sig")
+                mv.outcome_sig = SIG_RE.match(val).group(1)
+                self.next()
+                continue
+            if HASH_RE.match(val):
+                if mv.outcome_hash is not None:
+                    raise NotationError(
+                        f"move {mv.number}: duplicate outcome hash")
+                mv.outcome_hash = HASH_RE.match(val).group(1)
+                self.next()
+                continue
+            break
 
     def parse_move(self) -> Move:
         kind, val = self.next()
@@ -208,7 +320,7 @@ class _Parser:
                 mv.comments.append(self.next()[1]); continue
             if kind == "LPAREN":
                 self.next(); mv.variations.append(self.parse_variation()); continue
-            if MOVE_NUM_RE.match(val) or val in RESULTS:
+            if MOVE_NUM_RE.match(val) or val in RESULTS or OUTCOME_RE.match(val or ""):
                 break
             self.next()
             self._field(mv, val)
@@ -290,42 +402,85 @@ def parse(text: str) -> Score:
         m = HEADER_RE.match(line)
         if not m:
             break
-        headers.append((m.group(1), m.group(2).replace('\\"', '"')))
+        headers.append((m.group(1), unescape_header(m.group(2))))
         idx += 1
     if not headers:
         raise NotationError("missing header block")
-    moves, result = _Parser(_tokenise("\n".join(lines[idx:]))).parse_line(True)
-    return Score(headers, moves, result)
+    parser = _Parser(_tokenise("\n".join(lines[idx:])))
+    moves, result = parser.parse_line(True)
+    leftover = parser.peek()
+    if leftover[0] is not None:
+        raise NotationError(f"unexpected trailing text: {leftover[1]!r}")
+    score = Score(headers, moves, result)
+    score.result_hash = parser.result_hash
+    version = score.header("Diffsheet") or score.header("Notation") or ""
+    if version.startswith("0.2"):
+        for mv in score.moves:
+            declined = bool(mv.gate and mv.gate.get("decision") == "no")
+            if (mv.outcome is None and not declined
+                    and mv.verb not in SPECIAL_VERBS):
+                mv.outcome = "proposed"
+    return score
 
 
-def genesis_hash(score: Score) -> str:
-    canon = "\n".join(f'[{k} "{v}"]' for k, v in score.headers)
-    return hashlib.sha256(canon.encode()).hexdigest()[:6]
+def _header_canon(score: Score) -> str:
+    return "\n".join(f'[{k} "{escape_header(v)}"]' for k, v in score.headers)
 
 
-def chain_hash(prev: str, mv: Move) -> str:
-    return hashlib.sha256(f"{prev}|{mv.canonical()}".encode()).hexdigest()[:6]
+def genesis_hash(score: Score, n: int = HASH_HEX_LEN) -> str:
+    return hashlib.sha256(_header_canon(score).encode()).hexdigest()[:n]
+
+
+def chain_hash(prev: str, mv: Move | str, n: int | None = None) -> str:
+    """Hash prev + payload. `mv` may be a Move (uses hash_payload) or a string.
+
+    Width defaults to the v0.2 length, or to `len(prev)` when prev is a
+    legacy truncated hash so old scores still verify.
+    """
+    payload = mv.hash_payload() if isinstance(mv, Move) else mv
+    if n is None:
+        if isinstance(mv, Move) and mv.hash:
+            n = len(mv.hash)
+        elif 6 <= len(prev) <= 64:
+            n = len(prev)
+        else:
+            n = HASH_HEX_LEN
+    return hashlib.sha256(f"{prev}|{payload}".encode()).hexdigest()[:n]
+
+
+def _width_of(score: Score) -> int:
+    for mv in score.moves:
+        if mv.hash:
+            return len(mv.hash)
+        if mv.outcome_hash:
+            return len(mv.outcome_hash)
+    if score.result_hash:
+        return len(score.result_hash)
+    return HASH_HEX_LEN
 
 
 # -- authorship signatures (fix 2) -------------------------------------
 # The hash chain proves sequence, not authorship: anyone can recompute
 # it. An optional per-line signature binds a line to an actor key.
-# v0.1 demonstrator uses HMAC-SHA256 (stdlib only): that is
-# shared-secret authorship -- whoever holds the key can sign *and*
-# verify, so it is not non-repudiation. Asymmetric Ed25519 actor keys
-# are the roadmap; the `sig:` field shape is designed to survive that
-# swap (length/algorithm agility is an open choice, notation doc §9).
-SIG_HEX_LEN = 16
+# HMAC-SHA256 (stdlib only): shared-secret authorship -- whoever holds
+# the key can sign *and* verify, so it is not non-repudiation.
+# Asymmetric Ed25519 actor keys are the roadmap.
 
 
 def _key_bytes(key) -> bytes:
     return key.encode() if isinstance(key, str) else bytes(key)
 
 
-def sign_move(key, prev_hash: str, mv: Move) -> str:
-    """Signature over canonical line content + previous hash."""
-    msg = f"{prev_hash}|{mv.canonical()}".encode()
-    return hmac.new(_key_bytes(key), msg, hashlib.sha256).hexdigest()[:SIG_HEX_LEN]
+def sign_move(key, prev_hash: str, mv: Move, n: int | None = None) -> str:
+    """Signature over hash payload (fields + comments + variations) + previous hash."""
+    msg = f"{prev_hash}|{mv.hash_payload()}".encode()
+    length = n if n is not None else (len(mv.sig) if mv.sig else SIG_HEX_LEN)
+    return hmac.new(_key_bytes(key), msg, hashlib.sha256).hexdigest()[:length]
+
+
+def sign_payload(key, prev_hash: str, payload: str, n: int = SIG_HEX_LEN) -> str:
+    msg = f"{prev_hash}|{payload}".encode()
+    return hmac.new(_key_bytes(key), msg, hashlib.sha256).hexdigest()[:n]
 
 
 def _set_sig(mv: Move, sig: str | None) -> None:
@@ -336,15 +491,24 @@ def _set_sig(mv: Move, sig: str | None) -> None:
 
 
 def sign_score(score: Score, keys) -> Score:
-    """Sign every main-line move. `keys`: one key, or {actor: key}.
+    """Sign every main-line move (and reported outcomes). `keys`: one key, or {actor: key}.
 
     Moves whose actor has no key are left unsigned.
     """
-    prev = genesis_hash(score)
+    width = _width_of(score)
+    prev = genesis_hash(score, n=width)
     for mv in score.moves:
         key = keys.get(mv.actor) if isinstance(keys, dict) else keys
-        _set_sig(mv, sign_move(key, prev, mv) if key is not None else None)
-        prev = chain_hash(prev, mv)
+        sig_n = len(mv.sig) if mv.sig else SIG_HEX_LEN
+        _set_sig(mv, sign_move(key, prev, mv, n=sig_n) if key is not None else None)
+        prev = chain_hash(prev, mv, n=width)
+        if mv.outcome in ("ok", "fail"):
+            payload = mv.outcome_payload()
+            if key is not None:
+                mv.outcome_sig = sign_payload(key, prev, payload, n=sig_n)
+            prev = chain_hash(prev, payload, n=width)
+    if score.result:
+        score.result_hash = chain_hash(prev, score.result, n=width)
     return score
 
 
@@ -354,7 +518,8 @@ def verify_signatures(score: Score, keys) -> dict:
     Raises NotationError on a signature mismatch (tampered line, wrong
     key, or a signed line whose actor has no key supplied).
     """
-    prev, signed, unsigned = genesis_hash(score), 0, 0
+    width = _width_of(score)
+    prev, signed, unsigned = genesis_hash(score, n=width), 0, 0
     for mv in score.moves:
         if mv.sig is None:
             unsigned += 1
@@ -363,12 +528,26 @@ def verify_signatures(score: Score, keys) -> dict:
             if key is None:
                 raise NotationError(
                     f"move {mv.number}: signed by {mv.actor!r} but no key supplied")
-            if not hmac.compare_digest(mv.sig, sign_move(key, prev, mv)):
+            expect = sign_move(key, prev, mv, n=len(mv.sig))
+            if not hmac.compare_digest(mv.sig, expect):
                 raise NotationError(
                     f"move {mv.number}: signature mismatch "
                     "(tampered line or wrong key)")
             signed += 1
-        prev = chain_hash(prev, mv)
+        prev = mv.hash or chain_hash(prev, mv, n=width)
+        if mv.outcome in ("ok", "fail"):
+            payload = mv.outcome_payload()
+            if mv.outcome_sig is not None:
+                key = keys.get(mv.actor) if isinstance(keys, dict) else keys
+                if key is None:
+                    raise NotationError(
+                        f"move {mv.number}: outcome signed by {mv.actor!r} "
+                        "but no key supplied")
+                expect = sign_payload(key, prev, payload, n=len(mv.outcome_sig))
+                if not hmac.compare_digest(mv.outcome_sig, expect):
+                    raise NotationError(
+                        f"move {mv.number}: outcome signature mismatch")
+            prev = mv.outcome_hash or chain_hash(prev, payload, n=width)
     return {"signed": signed, "unsigned": unsigned}
 
 
@@ -380,7 +559,10 @@ def validate(score: Score) -> dict:
             warnings.append(f"missing recommended header {key}")
     if score.header("Diffsheet") is None and score.header("Notation") is None:
         warnings.append("missing recommended header Diffsheet")
-    prev_hash, cum_burn, crossed = genesis_hash(score), 0.0, set()
+    version = score.header("Diffsheet") or score.header("Notation") or ""
+    width = _width_of(score)
+    prev_hash, cum_burn, crossed = genesis_hash(score, n=width), 0.0, set()
+    pending = []
     for expect, mv in enumerate(score.moves, start=1):
         if mv.number != expect:
             raise NotationError(f"move numbering: expected {expect}, got {mv.number}")
@@ -395,7 +577,14 @@ def validate(score: Score) -> dict:
             warnings.append(
                 f"move {mv.number}: claim:c{mv.claimed_cls} matches recorded "
                 "class (claim field is for registry mismatches)")
-        if mv.burn is not None:
+        declined = bool(mv.gate and mv.gate.get("decision") == "no")
+        failed = mv.outcome == "fail"
+        if mv.outcome is None and version.startswith("0.2") and not declined \
+                and mv.verb not in SPECIAL_VERBS:
+            pending.append(mv.number)
+            warnings.append(
+                f"move {mv.number}: no outcome reported (proposed, not done)")
+        if mv.burn is not None and not failed and not declined:
             before = cum_burn
             cum_burn += mv.burn
             for th in (50.0, 80.0, 100.0):
@@ -405,17 +594,41 @@ def validate(score: Score) -> dict:
             if mv.cum_burn is not None and abs(mv.cum_burn - cum_burn) > 0.05:
                 raise NotationError(
                     f"move {mv.number}: stated B{mv.cum_burn:g}% != computed {cum_burn:g}%")
-        want = chain_hash(prev_hash, mv)
+        want = chain_hash(prev_hash, mv, n=len(mv.hash) if mv.hash else width)
         if mv.hash is not None and mv.hash != want:
             raise NotationError(
                 f"move {mv.number}: hash chain break (stated ^{mv.hash}, computed ^{want})")
         if mv.hash is None:
             warnings.append(f"move {mv.number}: no hash (chain unverifiable from here)")
-        prev_hash = want
+        prev_hash = mv.hash if mv.hash is not None else want
+        if mv.outcome in ("ok", "fail"):
+            payload = mv.outcome_payload()
+            want_out = chain_hash(prev_hash, payload,
+                                  n=len(mv.outcome_hash) if mv.outcome_hash else width)
+            if mv.outcome_hash is not None and mv.outcome_hash != want_out:
+                raise NotationError(
+                    f"move {mv.number}: outcome hash chain break "
+                    f"(stated ^{mv.outcome_hash}, computed ^{want_out})")
+            if mv.outcome_hash is None and version.startswith("0.2"):
+                warnings.append(
+                    f"move {mv.number}: outcome has no hash (chain unverifiable from here)")
+            prev_hash = mv.outcome_hash if mv.outcome_hash is not None else want_out
         for var in mv.variations:
             nums = [v.number for v in var.moves]
             if nums != list(range(nums[0], nums[0] + len(nums))) if nums else False:
                 raise NotationError(f"move {mv.number}: variation numbering not sequential")
+    if score.result:
+        if score.result_hash:
+            want = chain_hash(prev_hash, score.result, n=len(score.result_hash))
+            if score.result_hash != want:
+                raise NotationError(
+                    f"result hash chain break (stated ^{score.result_hash}, computed ^{want})")
+        elif version.startswith("0.2"):
+            warnings.append("result has no hash (chain does not cover the result)")
+    if pending and score.result and score.result != "*":
+        warnings.append(
+            "terminal result with moves still awaiting outcome: "
+            + ", ".join(str(n) for n in pending))
     if cum_burn > 100.0:
         events.append(f"mandate burn over 100% (total {cum_burn:g}%) — breach unless re-authored")
     return {"moves": len(score.moves), "cum_burn_pct": round(cum_burn, 2),
@@ -425,12 +638,26 @@ def validate(score: Score) -> dict:
 
 
 def serialise(score: Score) -> str:
-    out = [f'[{k} "{v}"]' for k, v in score.headers] + [""]
+    out = [f'[{k} "{escape_header(v)}"]' for k, v in score.headers] + [""]
     parts = [_serialise_move(mv) for mv in score.moves]
     if score.result:
         parts.append(score.result)
+        if score.result_hash:
+            parts.append(f"^{score.result_hash}")
     out.append(" ".join(parts))
     return "\n".join(out) + "\n"
+
+
+def _serialise_variation(var: Variation, seals: bool = True) -> str:
+    inner = []
+    if var.prob:
+        hi = f"-{var.prob[1]:g}%" if var.prob[1] else ""
+        inner.append(f"p{var.prob[0]:g}%{hi}")
+    inner += [_serialise_move(v) if seals else v.hash_payload() for v in var.moves]
+    s = "(" + " ".join(inner) + ")"
+    if var.collapse_prob is not None:
+        s += f"x{var.collapse_prob:g}%"
+    return s
 
 
 def _serialise_move(mv: Move) -> str:
@@ -442,23 +669,27 @@ def _serialise_move(mv: Move) -> str:
     for c in mv.comments:
         s += " {" + c.replace("}", "\\}") + "}"
     for var in mv.variations:
-        inner = []
-        if var.prob:
-            hi = f"-{var.prob[1]:g}%" if var.prob[1] else ""
-            inner.append(f"p{var.prob[0]:g}%{hi}")
-        inner += [_serialise_move(v) for v in var.moves]
-        s += " (" + " ".join(inner) + ")"
-        if var.collapse_prob is not None:
-            s += f"x{var.collapse_prob:g}%"
+        s += " " + _serialise_variation(var, seals=True)
+    if mv.outcome in ("ok", "fail"):
+        s += " " + mv.outcome_payload()
+        if mv.outcome_sig:
+            s += f" sig:{mv.outcome_sig}"
+        if mv.outcome_hash:
+            s += f" ^{mv.outcome_hash}"
     return s
 
 
 def rehash(score: Score) -> Score:
     prev = genesis_hash(score)
     for mv in score.moves:
-        mv.hash = chain_hash(prev, mv)
+        mv.hash = chain_hash(prev, mv, n=HASH_HEX_LEN)
         prev = mv.hash
         mv.extra = [t for t in mv.extra if not HASH_RE.match(t)]
+        if mv.outcome in ("ok", "fail"):
+            mv.outcome_hash = chain_hash(prev, mv.outcome_payload(), n=HASH_HEX_LEN)
+            prev = mv.outcome_hash
+    if score.result:
+        score.result_hash = chain_hash(prev, score.result, n=HASH_HEX_LEN)
     return score
 
 

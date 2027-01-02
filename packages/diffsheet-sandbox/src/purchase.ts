@@ -9,6 +9,7 @@ export const PURCHASE_OUTCOME = "equipment booked within budget by the deadline"
 export function purchaseMandate(): Mandate {
   return new Mandate({
     budget: 50000,
+    currency: "INR",
     deadline_s: 86400,
     forbidden_verbs: ["send-email"],
     gate_verbs: ["pay"],

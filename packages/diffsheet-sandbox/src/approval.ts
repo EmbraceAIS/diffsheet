@@ -1,5 +1,6 @@
 /** Blocking approval gate with the same HTTP API as Classic. */
 
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { formatG } from "./format.js";
 import { Move } from "./notation.js";
@@ -40,6 +41,8 @@ function deadlineLabel(secondsLeft: number): string {
 
 export class ApprovalGate {
   url: string | null = null;
+  token = randomBytes(18).toString("base64url");
+  warnings: string[] = [];
   private pending: GateRequest | null = null;
   private decision: boolean | null = null;
   private waiters: Array<(value: boolean) => void> = [];
@@ -218,7 +221,7 @@ export class ApprovalGate {
         const addr = this.server!.address();
         if (addr && typeof addr === "object") {
           this.port = addr.port;
-          this.url = `http://${addr.address}:${addr.port}/`;
+          this.url = `http://${addr.address}:${addr.port}/?t=${this.token}`;
         }
         resolve();
       });
@@ -236,6 +239,36 @@ export class ApprovalGate {
       });
       res.end(buf);
     };
+    const host = String(req.headers.host || "").toLowerCase();
+    const allowedHosts = new Set([
+      `127.0.0.1:${this.port}`,
+      `localhost:${this.port}`,
+      `[::1]:${this.port}`,
+    ]);
+    const supplied = String(req.headers["x-diffsheet-token"] || url.searchParams.get("t") || "");
+    const tokenOk =
+      supplied.length === this.token.length &&
+      timingSafeEqual(Buffer.from(supplied), Buffer.from(this.token));
+    if (!allowedHosts.has(host) || !tokenOk) {
+      send(403, "forbidden", "text/plain");
+      return;
+    }
+    if (req.method === "POST") {
+      const origin = req.headers.origin;
+      const allowedOrigins = new Set([
+        `http://127.0.0.1:${this.port}`,
+        `http://localhost:${this.port}`,
+        `http://[::1]:${this.port}`,
+      ]);
+      if (origin && !allowedOrigins.has(origin)) {
+        send(403, "forbidden origin", "text/plain");
+        return;
+      }
+      if (req.headers["x-diffsheet-token"] !== this.token) {
+        send(403, "forbidden csrf", "text/plain");
+        return;
+      }
+    }
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
       send(200, PAGE, "text/html; charset=utf-8");
       return;

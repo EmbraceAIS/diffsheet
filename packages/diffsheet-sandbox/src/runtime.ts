@@ -116,6 +116,14 @@ export type MandateInit = {
   approver?: string;
   verbs?: VerbRegistryInput;
   currency?: string | null;
+  payment_verbs?: Iterable<string>;
+  velocity_limits?: Array<[number, number] | number[]>;
+  duplicate_window_s?: number;
+  new_payee_gate?: boolean;
+  payee_allowlist?: Iterable<string>;
+  payee_cap?: number;
+  daily_cap?: number;
+  payee_key?: string;
 };
 
 export class Mandate {
@@ -129,6 +137,14 @@ export class Mandate {
   approver: string;
   verbs: Record<string, VerbSpec> | null;
   currency: string | null;
+  payment_verbs: Set<string>;
+  velocity_limits: Array<[number, number]>;
+  duplicate_window_s: number;
+  new_payee_gate: boolean;
+  payee_allowlist: Set<string>;
+  payee_cap: number;
+  daily_cap: number;
+  payee_key: string;
 
   constructor(init: MandateInit = {}) {
     this.budget = finiteNumber("budget", init.budget ?? 0, 0);
@@ -163,6 +179,16 @@ export class Mandate {
       }
     }
     this.verbs = normaliseRegistry(init.verbs);
+    this.payment_verbs = new Set(init.payment_verbs ?? ["pay", "pay-deposit"]);
+    this.velocity_limits = (init.velocity_limits ?? [[3, 600], [10, 86400]]).map(
+      (item) => [Number(item[0]), Number(item[1])] as [number, number],
+    );
+    this.duplicate_window_s = init.duplicate_window_s ?? 600;
+    this.new_payee_gate = init.new_payee_gate ?? true;
+    this.payee_allowlist = new Set(init.payee_allowlist ?? []);
+    this.payee_cap = init.payee_cap ?? 0;
+    this.daily_cap = init.daily_cap ?? 0;
+    this.payee_key = init.payee_key ?? "supplier";
   }
 }
 
@@ -230,6 +256,8 @@ type ClassifyMeta = {
   mismatch: boolean;
   effects: string[];
   unregistered: boolean;
+  pause?: string;
+  pause_detail?: string;
 };
 
 function validateProposed(pm: ProposedMove): void {
@@ -290,6 +318,7 @@ export class Runtime {
   revoked = false;
   result: string | null = null;
   result_hash: string | null = null;
+  payments: Array<[number, string, number]> = [];
   headers: [string, string][];
   moves: Move[] = [];
   private prevHash: string;
@@ -399,7 +428,63 @@ export class Runtime {
     if (this.mandate.gate_verbs.has(pm.verb)) {
       reason = reason || `verb '${pm.verb}' always gates`;
     }
+    const pause = this.paymentPause(pm);
+    if (pause) {
+      meta.pause = pause[0];
+      meta.pause_detail = pause[1];
+      cls = Math.max(cls, 2);
+      reason = reason || pause[1];
+    }
     return [cls, newBurn, reason, meta];
+  }
+
+  private payeeOf(pm: ProposedMove): string {
+    const prefix = this.mandate.payee_key + "=";
+    for (const diff of pm.diffs) {
+      if (diff.startsWith(prefix)) return diff.slice(prefix.length);
+    }
+    return "";
+  }
+
+  private paymentPause(pm: ProposedMove): [string, string] | null {
+    if (!this.mandate.payment_verbs.has(pm.verb) || !pm.amount) return null;
+    const now = this.clock();
+    const payee = this.payeeOf(pm);
+    const amount = Number(pm.amount);
+    for (const [count, window] of this.mandate.velocity_limits) {
+      const recent = this.payments.filter((p) => now - p[0] <= window);
+      if (recent.length + 1 > count) {
+        const label = window === 600 ? "10 minutes" : window === 86400 ? "day" : `${window}s`;
+        const ordinal = recent.length + 1;
+        const mod100 = ordinal % 100;
+        const suffix = mod100 >= 10 && mod100 <= 20 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[ordinal % 10] || "th";
+        return ["velocity", `Paused: ${ordinal}${suffix} payment in ${label}.`];
+      }
+    }
+    if (this.mandate.duplicate_window_s) {
+      for (const [when, prevPayee, prevAmount] of this.payments) {
+        if (now - when <= this.mandate.duplicate_window_s && prevPayee === payee && prevAmount === amount) {
+          return ["duplicate", "duplicate payment"];
+        }
+      }
+    }
+    if (
+      this.mandate.new_payee_gate &&
+      payee &&
+      !this.mandate.payee_allowlist.has(payee) &&
+      !this.payments.some((p) => p[1] === payee)
+    ) {
+      return ["new-payee", "new payee"];
+    }
+    if (this.mandate.payee_cap && payee) {
+      const spent = this.payments.filter((p) => p[1] === payee).reduce((n, p) => n + p[2], 0);
+      if (spent + amount > this.mandate.payee_cap) return ["payee-cap", "payee cap"];
+    }
+    if (this.mandate.daily_cap) {
+      const spent = this.payments.filter((p) => now - p[0] <= 86400).reduce((n, p) => n + p[2], 0);
+      if (spent + amount > this.mandate.daily_cap) return ["daily-cap", "daily cap"];
+    }
+    return null;
   }
 
   async execute(pm: ProposedMove): Promise<Move> {
@@ -499,6 +584,7 @@ export class Runtime {
   done(mv: Move | number | null = null): Move {
     const pending = this.resolvePending(mv);
     this.appendOutcome(pending, "ok");
+    this.rememberPayment(pending);
     this.pending = null;
     this.pendingAmount = 0;
     this.pendingBurn = 0;
@@ -581,6 +667,14 @@ export class Runtime {
     }
     if (pm.evidence) fields.push(`${pm.evidence[0]}:${pm.evidence[1]}`);
     if (blocked) fields.push(`blocked:${blocked}`);
+    if (meta.pause) {
+      fields.push(`pause:${meta.pause}`);
+      if (meta.pause === "velocity" && meta.pause_detail) {
+        const token = "detail=" + meta.pause_detail.replace("Paused: ", "").replaceAll(" ", "-").replace(/\.$/, "");
+        fields.push(token);
+        if (!diffs.includes(token)) diffs.push(token);
+      }
+    }
     if (remain !== null) {
       const tok = `remain=${formatG(remain)}`;
       fields.push(tok);
@@ -595,6 +689,7 @@ export class Runtime {
     );
     mv.diffs = diffs;
     mv.blocked = blocked;
+    mv.pause = meta.pause ?? null;
     mv.cls = cls;
     mv.burn = burn || null;
     mv.cum_burn = burn ? cumBurn : null;
@@ -606,6 +701,17 @@ export class Runtime {
     mv.unregistered = Boolean(meta.unregistered);
     mv.extra = fields;
     return this.seal(mv);
+  }
+
+  private rememberPayment(mv: Move): void {
+    if (!this.mandate.payment_verbs.has(mv.verb)) return;
+    let amount = 0;
+    let payee = "";
+    for (const tok of mv.diffs) {
+      if (tok.startsWith("amount=")) amount = Number(tok.slice(7));
+      else if (tok.startsWith(this.mandate.payee_key + "=")) payee = tok.slice(this.mandate.payee_key.length + 1);
+    }
+    if (amount) this.payments.push([this.clock(), payee, amount]);
   }
 
   private blockReason(exc: unknown): string {

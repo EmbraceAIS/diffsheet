@@ -69,9 +69,12 @@ export const PAGE = `<!DOCTYPE html>
     </section>
   </main>
   <script>
-    const chip = (c) => \`<span class="chip \${c.colour}">\${c.label}</span>\`;
+    const token = new URLSearchParams(location.search).get("t") || "";
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"}[c]));
+    const chip = (c) => \`<span class="chip \${esc(c.colour)}">\${esc(c.label)}</span>\`;
+    const headers = {"X-Diffsheet-Token": token};
     async function refresh() {
-      const state = await fetch("/api/state").then(r => r.json());
+      const state = await fetch("/api/state", {headers}).then(r => r.json());
       document.getElementById("outcome").textContent = state.outcome;
       document.getElementById("limits").innerHTML = [
         ["Budget", state.budget_label],
@@ -79,7 +82,7 @@ export const PAGE = `<!DOCTYPE html>
         ["Remaining", state.remaining_label],
         ["Deadline", state.deadline_label],
         ["Status", state.revoked ? "Revoked" : (state.pending ? "Paused for approval" : "Running")],
-      ].map(([k,v]) => \`<div><span>\${k}</span>\${v}</div>\`).join("");
+      ].map(([k,v]) => \`<div><span>\${esc(k)}</span>\${esc(v)}</div>\`).join("");
       const pending = state.pending;
       const actions = document.getElementById("pending-actions");
       const card = document.getElementById("pending-card");
@@ -98,19 +101,19 @@ export const PAGE = `<!DOCTYPE html>
       }
       const log = document.getElementById("log");
       log.innerHTML = state.log.map(item =>
-        \`<li>\${item.sentence}<div class="chips">\${item.chips.map(chip).join("")}</div></li>\`
+        \`<li>\${esc(item.sentence)}<div class="chips">\${item.chips.map(chip).join("")}</div></li>\`
       ).join("");
       document.getElementById("log-empty").hidden = state.log.length > 0;
     }
     async function decide(decision) {
-      await fetch("/api/decide", {method:"POST", headers:{"Content-Type":"application/json"},
+      await fetch("/api/decide", {method:"POST", headers:{"Content-Type":"application/json", "X-Diffsheet-Token": token},
                                   body: JSON.stringify({decision})});
       refresh();
     }
     document.getElementById("approve").onclick = () => decide("ok");
     document.getElementById("reject").onclick = () => decide("no");
     document.getElementById("revoke").onclick = async () => {
-      await fetch("/api/revoke", {method:"POST"});
+      await fetch("/api/revoke", {method:"POST", headers:{"X-Diffsheet-Token": token}});
       refresh();
     };
     refresh();

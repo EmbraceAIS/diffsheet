@@ -19,6 +19,7 @@ const CLAIM_RE = /^claim:c([0-3])$/;
 export const EFFECTS_RE = /^fx:([a-z][a-z0-9_-]*(?:,[a-z][a-z0-9_-]*)*)$/;
 const UNREGISTERED = "unregistered";
 const BLOCKED_RE = /^blocked:([a-z][a-z0-9_-]*)$/;
+const PAUSE_RE = /^pause:([a-z][a-z0-9_-]*)$/;
 const SIG_RE = /^sig:([0-9a-f]{16,64})$/;
 const SIGNAL_RE = /^s(\d+)$/;
 const TIER_RE = /^t:([dnga])$/;
@@ -72,6 +73,7 @@ export class Move {
   effects: string[] = [];
   unregistered = false;
   blocked: string | null = null;
+  pause: string | null = null;
   sig: string | null = null;
   comments: string[] = [];
   variations: Variation[] = [];
@@ -406,6 +408,9 @@ class Parser {
     else if (BLOCKED_RE.test(tok)) {
       if (mv.blocked !== null) throw new NotationError(`move ${mv.number}: duplicate blocked field`);
       mv.blocked = BLOCKED_RE.exec(tok)![1];
+    } else if (PAUSE_RE.test(tok)) {
+      if (mv.pause !== null) throw new NotationError(`move ${mv.number}: duplicate pause field`);
+      mv.pause = PAUSE_RE.exec(tok)![1];
     }
     else if ((m = SIG_RE.exec(tok))) {
       if (mv.sig !== null) {

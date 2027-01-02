@@ -2,6 +2,7 @@
 
 import { formatG } from "./format.js";
 import { Move, Score } from "./notation.js";
+import { quoteUntrusted } from "./untrusted.js";
 
 export const CLASS_CHIPS: Record<number, [string, string]> = {
   0: ["routine", "blue"],
@@ -31,6 +32,13 @@ const TEMPLATES = {
     blocked_deadline: " Blocked: the deadline has passed.",
     blocked_revoked: " Blocked: the mandate was revoked.",
     blocked_other: " Blocked: {reason}.",
+    pause_velocity: " Paused: {detail}.",
+    pause_duplicate: " Paused: same payee and amount inside the duplicate window.",
+    pause_new_payee: " Paused: first payment to a payee that is not on the allowlist.",
+    pause_payee_cap: " Paused: this payment would pass the per-payee cap.",
+    pause_daily_cap: " Paused: this payment would pass the daily cap.",
+    pause_tool_changed: " Paused: this tool's name, description, or schema changed.",
+    pause_other: " Paused: {reason}.",
     verified: " Verified by {who}.",
     claimed: " Claimed by {who}, not yet verified.",
     blunder: " Flagged: small change, huge consequence.",
@@ -109,10 +117,10 @@ function diffPhrase(tpl: (typeof TEMPLATES)["en"], diffs: string[]): string {
     if (d.includes(":") && d.includes(">")) {
       const [key, rest] = splitOnce(d, ":");
       const [oldV, newV] = splitOnce(rest, ">");
-      out.push(fill(tpl.diff_change, { key, old: oldV, new: newV }));
+      out.push(fill(tpl.diff_change, { key, old: quoteUntrusted(oldV), new: quoteUntrusted(newV) }));
     } else if (d.includes("=")) {
       const [key, value] = splitOnce(d, "=");
-      out.push(fill(tpl.diff_set, { key, value }));
+      out.push(fill(tpl.diff_set, { key, value: quoteUntrusted(value) }));
     } else {
       for (let i = 0; i < d.length; i++) {
         if ((d[i] === "+" || d[i] === "-") && i > 0) {
@@ -263,7 +271,22 @@ export function renderMove(
     } else if (mv.blocked === "deadline") sentence += tpl.blocked_deadline;
     else if (mv.blocked === "revoked") sentence += tpl.blocked_revoked;
     else sentence += fill(tpl.blocked_other, { reason: mv.blocked });
-  } else if (rejected && (mv.verb === "pay" || mv.verb === "pay-deposit")) {
+  }
+  if (mv.pause) {
+    if (mv.pause === "velocity") {
+      let detail = "payment rate limit";
+      for (const tok of mv.diffs) {
+        if (tok.startsWith("detail=")) detail = tok.slice(7).replaceAll("-", " ");
+      }
+      sentence += fill(tpl.pause_velocity, { detail });
+    } else if (mv.pause === "duplicate") sentence += tpl.pause_duplicate;
+    else if (mv.pause === "new-payee") sentence += tpl.pause_new_payee;
+    else if (mv.pause === "payee-cap") sentence += tpl.pause_payee_cap;
+    else if (mv.pause === "daily-cap") sentence += tpl.pause_daily_cap;
+    else if (mv.pause === "tool-changed") sentence += tpl.pause_tool_changed;
+    else sentence += fill(tpl.pause_other, { reason: mv.pause });
+  }
+  if (rejected && (mv.verb === "pay" || mv.verb === "pay-deposit")) {
     sentence += tpl.nothing;
   }
   if (mv.evidence !== null && !didNotHappen(mv)) {

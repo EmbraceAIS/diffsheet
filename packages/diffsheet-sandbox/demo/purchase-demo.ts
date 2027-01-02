@@ -27,17 +27,26 @@ function argValue(name: string, fallback: number): number {
 }
 
 async function httpJson(url: string, payload?: unknown): Promise<any> {
+  const parsed = new URL(url);
+  const token = parsed.searchParams.get("t") || "";
   const res = await fetch(url, {
     method: payload === undefined ? "GET" : "POST",
-    headers: payload === undefined ? {} : { "Content-Type": "application/json" },
+    headers: {
+      ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(token ? { "X-Diffsheet-Token": token } : {}),
+    },
     body: payload === undefined ? undefined : JSON.stringify(payload),
   });
-  return res.json();
+  const text = await res.text();
+  if (!res.ok) throw new Error(`approval ${res.status}: ${text}`);
+  return JSON.parse(text);
 }
 
 async function ciHuman(baseUrl: string, stop: { stopped: boolean }): Promise<void> {
-  const stateUrl = baseUrl.replace(/\/$/, "") + "/api/state";
-  const decideUrl = baseUrl.replace(/\/$/, "") + "/api/decide";
+  const parsed = new URL(baseUrl);
+  const token = parsed.searchParams.get("t") || "";
+  const stateUrl = `${parsed.origin}/api/state?t=${token}`;
+  const decideUrl = `${parsed.origin}/api/decide?t=${token}`;
   while (!stop.stopped) {
     try {
       const state = await httpJson(stateUrl);
@@ -123,7 +132,8 @@ async function main(): Promise<number> {
   };
 
   if (url) {
-    const state = await httpJson(url.replace(/\/$/, "") + "/api/state");
+    const parsed = new URL(url);
+    const state = await httpJson(`${parsed.origin}/api/state?t=${parsed.searchParams.get("t") || ""}`);
     console.log("\nWhat the human sees:");
     for (const item of state.log || []) {
       const chips = (item.chips || [])

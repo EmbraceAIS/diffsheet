@@ -49,6 +49,7 @@ class TestHonesty(unittest.TestCase):
                                     evidence=("ev", "bank")))
         sentence = render_move(rt.moves[-1], currency="INR").sentence
         self.assertIn("asked to pay ₹46,000", sentence)
+        self.assertIn("supplier: “northwind”", sentence)
         self.assertIn("Rejected by You", sentence)
         self.assertIn("Nothing was paid", sentence)
         self.assertNotIn("Agent paid", sentence)

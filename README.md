@@ -459,19 +459,12 @@ section is the current measured comparison.
 
 ## Licence (draft structure)
 
-Spec/docs under **CC BY 4.0** (cite and build freely). Reference code under
-**AGPL-3.0**, with a commercial dual licence for organisations that cannot
-accept AGPL terms. Contributions require a CLA so dual licensing stays
-possible. See `LICENSE*` files.
-
-**Legally unclear, not decided here:** `LICENSE` and
-`LICENSE-COMMERCIAL.md` are still draft notices. The full AGPL-3.0 and
-CC BY 4.0 texts are not yet in the repo. `LICENSE-COMMERCIAL.md` says no
-commercial licence is offered until the first public release. PyPI
-classifiers therefore do not claim an OSI-approved licence. Do not treat
-this tree as a finished public licence grant until those texts land.
-The Diffsheet name is retained by the author; compatibility claims
-should not imply endorsement.
+Reference code is under the **GNU AGPL-3.0** (`LICENSE`). A commercial
+licence without AGPL obligations is available from Embrais Consultancy
+(`COMMERCIAL-LICENSE.md`, sunilgowthem@embrais.com). Specification and
+documentation are under **CC BY 4.0** (`docs/LICENSE`). Contributions
+require a CLA. The Diffsheet name is retained by the author;
+compatibility claims should not imply endorsement.
 
 ## Authorship and history
 

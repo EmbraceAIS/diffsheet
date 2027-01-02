@@ -93,6 +93,48 @@ class TestPaymentLimits(unittest.TestCase):
         rt.done(mv)
         self.assertIn("duplicate payment", reasons)
 
+    def test_rejected_book_hides_claim_and_orders_pause(self):
+        mandate = Mandate(
+            budget=50000, currency="INR",
+            payment_verbs=frozenset({"book"}),
+            velocity_limits=(), new_payee_gate=False,
+            gate_verbs=frozenset({"book"}),
+        )
+        rt = Runtime("buy", mandate, approval=lambda req: False)
+        try:
+            rt.execute(ProposedMove("book", cls=2, amount=500,
+                                    diffs=["supplier=northwind"],
+                                    evidence=("cl", "vendor")))
+        except Exception:
+            pass
+        # First book is new? new_payee_gate false, so gate_verbs still gates.
+        sentence = render_move(rt.moves[-1], currency="INR").sentence
+        self.assertNotIn("Claimed by", sentence)
+        self.assertNotIn("Verified", sentence)
+        self.assertIn("Rejected by You", sentence)
+        self.assertTrue(sentence.endswith("Nothing was bought."))
+
+    def test_missing_payee_pauses_unless_allowed(self):
+        reasons = []
+        mandate = Mandate(
+            budget=50000, payment_verbs=frozenset({"book"}),
+            velocity_limits=(), new_payee_gate=True, duplicate_window_s=0,
+        )
+        rt = Runtime("buy", mandate, approval=lambda req: reasons.append(req.reason) or True)
+        mv = rt.execute(ProposedMove("book", cls=0, amount=500))
+        rt.done(mv)
+        self.assertIn("payee unknown", reasons)
+        self.assertEqual(rt.moves[-1].pause, "unknown-payee")
+        allowed = Mandate(
+            budget=50000, payment_verbs=frozenset({"book"}),
+            velocity_limits=(), new_payee_gate=True, duplicate_window_s=0,
+            allow_unknown_payee=True,
+        )
+        rt2 = Runtime("buy", allowed, approval=lambda req: reasons.append("gated") or True)
+        mv = rt2.execute(ProposedMove("book", cls=0, amount=500))
+        rt2.done(mv)
+        self.assertIsNone(rt2.moves[-1].pause)
+
     def test_payee_and_daily_caps_pause(self):
         reasons = []
         mandate = Mandate(

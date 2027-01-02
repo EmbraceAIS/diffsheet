@@ -243,7 +243,9 @@ class ApprovalGate:
         log = []
         if rt:
             for mv in rt.moves:
-                rendered = render_move(mv, actor_names=DISPLAY_NAMES)
+                rendered = render_move(
+                    mv, actor_names=DISPLAY_NAMES,
+                    currency=rt.mandate.currency if rt else None)
                 log.append({
                     "number": rendered.number,
                     "sentence": rendered.sentence,

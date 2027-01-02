@@ -124,6 +124,7 @@ class Mandate:
     timed_cancel_s: int = 3             # cancel window after approval
     salami_thresholds: tuple = (50.0, 80.0)  # cum-burn %: notify, then gate
     approver: str = "hu"
+    currency: str | None = None         # e.g. "INR" for ₹ rendering
     # Host verb registry (fix 1). None = legacy claimed-class behaviour.
     # Required in spirit for consequential verbs: with a registry the
     # agent cannot self-classify down to dodge a gate.
@@ -149,6 +150,10 @@ class Mandate:
                                  self.salami_thresholds[1], min_value=0.0)
         self.salami_thresholds = (notify_at, gate_at)
         _ident("approver", self.approver)
+        if self.currency is not None:
+            if not isinstance(self.currency, str) or not self.currency.isalpha():
+                raise ValueError(f"currency must be a letter code, got {self.currency!r}")
+            self.currency = self.currency.upper()
         for verb in self.forbidden_verbs:
             _ident("forbidden verb", verb)
         for verb in self.gate_verbs:
@@ -336,7 +341,11 @@ class Runtime:
         if self._pending is not None:
             raise MandateViolation(
                 f"move {self._pending.number} is still awaiting done()/fail()")
-        cls, new_burn, reason, meta = self.check_legal(pm)
+        try:
+            cls, new_burn, reason, meta = self.check_legal(pm)
+        except (MandateViolation, Revoked) as exc:
+            self._record_blocked(pm, exc)
+            raise
         gate_field = None
         if reason is not None:
             if self.approval is None:
@@ -348,7 +357,11 @@ class Runtime:
                               effects=meta["effects"])
             approved = bool(self.approval(req))
             # Recheck after the wait: revoke, deadline, budget, forbidden.
-            cls, new_burn, reason, meta = self.check_legal(pm)
+            try:
+                cls, new_burn, reason, meta = self.check_legal(pm)
+            except (MandateViolation, Revoked) as exc:
+                self._record_blocked(pm, exc)
+                raise
             gate_field = {"timed_s": self.mandate.timed_cancel_s,
                           "decision": "ok" if approved else "no",
                           "decider": self.mandate.approver}
@@ -358,10 +371,16 @@ class Runtime:
                 raise GateRejected(f"gate declined: {pm.verb} ({reason})")
         else:
             # No gate wait, but still re-read live limits before commit.
-            cls, new_burn, reason, meta = self.check_legal(pm)
+            try:
+                cls, new_burn, reason, meta = self.check_legal(pm)
+            except (MandateViolation, Revoked) as exc:
+                self._record_blocked(pm, exc)
+                raise
             if reason is not None:
-                raise MandateViolation(
+                blocked = MandateViolation(
                     f"gate required ({reason}) at commit time")
+                self._record_blocked(pm, blocked)
+                raise blocked
         self.spent += float(pm.amount)
         self.cum_burn = new_burn
         mv = self._record(pm, cls, new_burn, gate_field, executed=True,
@@ -438,12 +457,17 @@ class Runtime:
         return mv
 
     def _record(self, pm, cls, cum_burn, gate_field, executed: bool,
-                meta: dict | None = None) -> Move:
+                meta: dict | None = None, blocked: str | None = None,
+                remain: float | None = None) -> Move:
         meta = meta or {}
         burn = self._burn_of(pm) if executed else 0.0
         fields = list(pm.diffs)
+        diffs = list(pm.diffs)
         if pm.amount:
-            fields.append(f"amount={float(pm.amount):g}")
+            amount_tok = f"amount={float(pm.amount):g}"
+            fields.append(amount_tok)
+            if amount_tok not in diffs:
+                diffs.append(amount_tok)
         fields.append(f"c{cls}")
         if meta.get("mismatch"):
             fields.append(f"claim:c{meta['claimed']}")
@@ -461,21 +485,59 @@ class Runtime:
                           f"{gate_field['decision']}:{gate_field['decider']}")
         if pm.evidence:
             fields.append(f"{pm.evidence[0]}:{pm.evidence[1]}")
+        if blocked:
+            fields.append(f"blocked:{blocked}")
+        if remain is not None:
+            tok = f"remain={float(remain):g}"
+            fields.append(tok)
+            if tok not in diffs:
+                diffs.append(tok)
         mv = Move(number=len(self.moves) + 1, actor=pm.actor,
                   # Always emit [action-id]: without it actor+verb run
                   # together and do not round-trip through the parser.
                   action_id=str(pm.action_id if pm.action_id is not None
                                 else len(self.moves) + 1),
                   verb=pm.verb, marker="+" if gate_field else None,
-                  diffs=list(pm.diffs), cls=cls, burn=burn or None,
+                  diffs=diffs, cls=cls, burn=burn or None,
                   cum_burn=cum_burn if burn else None,
                   evidence=pm.evidence, gate=gate_field,
                   prob=(float(pm.prob), None) if pm.prob is not None else None,
                   claimed_cls=meta["claimed"] if meta.get("mismatch") else None,
                   effects=tuple(meta.get("effects", ())),
                   unregistered=bool(meta.get("unregistered")),
+                  blocked=blocked,
                   extra=fields)
         return self._seal(mv)
+
+    def _block_reason(self, exc: Exception) -> str:
+        text = str(exc).lower()
+        if isinstance(exc, Revoked) or "revoked" in text:
+            return "revoked"
+        if "forbidden" in text:
+            return "forbidden"
+        if "deadline" in text:
+            return "deadline"
+        if "budget" in text or "burn" in text:
+            return "over-budget"
+        return "refused"
+
+    def _record_blocked(self, pm: ProposedMove, exc: Exception) -> Move:
+        """Record a refused attempt. Budget is not spent."""
+        reason = self._block_reason(exc)
+        try:
+            meta = self._classify(pm)
+            cls = meta["cls"]
+        except Exception:
+            meta = {"claimed": pm.cls, "mismatch": False, "effects": (),
+                    "unregistered": False}
+            cls = pm.cls
+        remain = None
+        if reason == "over-budget" and self.mandate.budget:
+            remain = max(self.mandate.budget - self.spent, 0.0)
+        mv = self._record(pm, cls, self.cum_burn, None, executed=False,
+                          meta=meta, blocked=reason, remain=remain)
+        self._append_outcome(mv, "fail", reason)
+        return mv
 
     def revoke(self, actor: str = "hu") -> Move:
         """Kill switch: authority withdrawn, effective before next action."""
@@ -506,4 +568,5 @@ class Runtime:
         return serialise(self.score())
 
     def rendered(self) -> list[RenderedMove]:
-        return [render_move(mv) for mv in self.moves]
+        return [render_move(mv, currency=self.mandate.currency)
+                for mv in self.moves]

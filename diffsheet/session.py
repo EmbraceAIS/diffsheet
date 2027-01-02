@@ -106,7 +106,7 @@ def restore_runtime(outcome: str, mandate: Mandate, session_dir: str,
             runtime.revoked = True
         if mv.gate and mv.gate.get("decision") == "no":
             continue
-        if mv.outcome == "fail":
+        if mv.outcome == "fail" or mv.blocked:
             continue
         if mv.outcome in (None, "ok", "proposed"):
             amount = _amount_of(mv)

@@ -355,6 +355,15 @@ Honest label: it is Python in Blood's style, not compiled Blood
 with Anomaly — just a shared conviction that agent-native means
 declaring limits before acting, not apologising after.
 
+<!-- diffsheet-blood start -->
+`packages/diffsheet-blood` is an experimental TypeScript preflight
+checker. It reads real Blood `needs` / `fails` declarations (Blood
+0.0.30) and tests them against the same mandate JSON Classic uses,
+before any Blood line runs. Allowed, needs-approval, or reject.
+It is an early filter, not a security boundary, and it is not
+affiliated with Blood or Anomaly. See that package's README.
+<!-- diffsheet-blood end -->
+
 ## User flow
 
 **Builder:** find repo → run the purchase demo / paste skill prompt →

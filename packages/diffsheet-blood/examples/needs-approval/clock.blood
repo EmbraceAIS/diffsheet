@@ -1,0 +1,14 @@
+/// Clock is a known Blood service. This mandate file does not register
+/// `clock` as routine in the tiny mandate used by the unit tests, so it
+/// asks a human. The purchase mandate does register clock as c0.
+namespace clock_demo
+
+pub fn stamp() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now()
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Stdio } {
+    let now = stamp()
+    std.sys.Stdio.write_out("now=$now\n") ?? ()
+    0
+}

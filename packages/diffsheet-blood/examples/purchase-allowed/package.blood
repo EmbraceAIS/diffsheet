@@ -1,0 +1,6 @@
+Package {
+    name: "purchase_allowed"
+    version: "0.1.0"
+    entry: "purchase_allowed.main"
+    caps: [.Net, .Stdio]
+}

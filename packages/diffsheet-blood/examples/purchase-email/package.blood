@@ -1,0 +1,6 @@
+Package {
+    name: "purchase_email"
+    version: "0.1.0"
+    entry: "purchase_email.main"
+    caps: [.Net, .Stdio]
+}

@@ -1,0 +1,36 @@
+/// Purchase preflight, forbidden path: the program asks for Email.
+/// Classic's purchase mandate lists `send-email` under forbidden_verbs.
+namespace purchase_email
+
+pub service Quotes {
+    fn best() -> u64;
+}
+
+pub service Email {
+    fn send(body: str) -> bool;
+}
+
+pub layer Quotes.Stub: Quotes {
+    fn best() -> u64 { 46000 }
+}
+
+pub layer Email.Stub: Email {
+    fn send(body: str) -> bool { body.len() > 0 }
+}
+
+pub fn request_quotes() -> u64 needs { Quotes, std.sys.Net } {
+    Quotes.best()
+}
+
+pub fn notify_buyer() -> bool needs { Email } {
+    Email.send("equipment booked")
+}
+
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Stdio } {
+    provide { Quotes.Stub, Email.Stub } {
+        let best = request_quotes()
+        let sent = notify_buyer()
+        std.sys.Stdio.write_out("best=$best sent=$sent\n") ?? ()
+        0
+    }
+}

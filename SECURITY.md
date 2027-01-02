@@ -25,7 +25,7 @@ It does not decide whether an allowed action is wise.
 - Route every consequential tool through Diffsheet. Leave unlisted tools gated.
 - Set `budget`, `currency`, `deadline_s`, and `forbidden_verbs`.
 - Keep `payment_verbs` for every verb that moves money, including small purchases such as `buy-small`.
-- Set `velocity_limits`, `duplicate_window_s`, `new_payee_gate`, `payee_allowlist`, `payee_cap`, and `daily_cap`.
+- Set `velocity_limits`, `duplicate_window_s`, `new_payee_gate`, `allow_unknown_payee`, `payee_allowlist`, `payee_cap`, and `daily_cap`. A payment with no payee pauses unless `allow_unknown_payee` is true.
 - Open only the printed approval URL, including `?t=...`. Do not expose the approval port beyond loopback.
 - Treat a tool-changed warning as a reason to reject until you have re-read the tool description.
 

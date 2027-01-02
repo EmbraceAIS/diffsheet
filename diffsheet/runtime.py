@@ -129,6 +129,7 @@ class Mandate:
     velocity_limits: tuple = ((3, 600.0), (10, 86400.0))  # (count, window_s)
     duplicate_window_s: float = 600.0
     new_payee_gate: bool = True
+    allow_unknown_payee: bool = False
     payee_allowlist: frozenset = frozenset()
     payee_cap: float = 0.0              # 0 = no per-payee cap
     daily_cap: float = 0.0              # 0 = no daily cap
@@ -389,6 +390,8 @@ class Runtime:
                 if (now - when <= self.mandate.duplicate_window_s
                         and prev_payee == payee and prev_amount == amount):
                     return "duplicate", "duplicate payment"
+        if not payee and not self.mandate.allow_unknown_payee:
+            return "unknown-payee", "payee unknown"
         if (self.mandate.new_payee_gate and payee
                 and payee not in self.mandate.payee_allowlist
                 and payee not in {p[1] for p in self.payments}):
@@ -574,6 +577,14 @@ class Runtime:
             if pause == "velocity" and detail:
                 # Keep the human ordinal in the record without spaces.
                 token = "detail=" + str(detail).replace("Paused: ", "").replace(" ", "-").rstrip(".")
+                fields.append(token)
+                if token not in diffs:
+                    diffs.append(token)
+            if pause == "duplicate":
+                window = self.mandate.duplicate_window_s
+                label = "10-minutes" if window == 600 else (
+                    "a-day" if window == 86400 else f"{window:g}s")
+                token = f"window={label}"
                 fields.append(token)
                 if token not in diffs:
                     diffs.append(token)

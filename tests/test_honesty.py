@@ -75,6 +75,8 @@ class TestHonesty(unittest.TestCase):
         sentence = render_move(mv, currency="INR").sentence
         self.assertIn("failed to confirm delivery", sentence)
         self.assertNotIn("Verified by vendor", sentence)
+        self.assertNotIn("Claimed by", sentence)
+        self.assertIn("Nothing was done", sentence)
 
 
 if __name__ == "__main__":

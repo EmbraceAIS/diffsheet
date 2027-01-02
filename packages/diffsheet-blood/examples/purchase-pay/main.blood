@@ -1,0 +1,52 @@
+/// Purchase preflight, needs-approval path: quotes, slot hold, then pay.
+/// The mandate gates `pay`. Amounts are still a runtime check (budget 50000).
+namespace purchase_pay
+
+pub service Quotes {
+    fn best() -> u64;
+}
+
+pub service Slot {
+    fn hold() -> bool;
+}
+
+pub service Payments {
+    fn pay(amount: u64) -> bool;
+}
+
+pub layer Quotes.Stub: Quotes {
+    fn best() -> u64 { 46000 }
+}
+
+pub layer Slot.Stub: Slot {
+    fn hold() -> bool { true }
+}
+
+pub layer Payments.Stub: Payments {
+    fn pay(amount: u64) -> bool { amount <= 50000 }
+}
+
+pub fn request_quotes() -> u64 needs { Quotes, std.sys.Net } {
+    Quotes.best()
+}
+
+pub fn hold_slot() -> bool needs { Slot } {
+    Slot.hold()
+}
+
+pub fn pay_deposit(amount: u64) -> bool needs { Payments } fails { PayError } {
+    if !Payments.pay(amount) { fail PayError {} }
+    true
+}
+
+pub struct PayError {}
+
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Stdio } {
+    provide { Quotes.Stub, Slot.Stub, Payments.Stub } {
+        let best = request_quotes()
+        let held = hold_slot()
+        let paid = pay_deposit(best) ?? false
+        std.sys.Stdio.write_out("best=$best held=$held paid=$paid\n") ?? ()
+        0
+    }
+}

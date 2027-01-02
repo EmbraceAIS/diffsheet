@@ -1,0 +1,31 @@
+{
+  "outcome": "equipment booked within budget by the deadline",
+  "mandate": {
+    "budget": 50000,
+    "deadline_s": 86400,
+    "forbidden_verbs": ["send-email"],
+    "gate_verbs": ["pay"],
+    "verbs": {
+      "list-suppliers": {"cls": 0},
+      "request-quote": {"cls": 0, "effects": ["vendor"]},
+      "hold-slot": {"cls": 1, "effects": ["vendor"]},
+      "pay": {"cls": 2, "effects": ["bank"]},
+      "confirm-delivery": {"cls": 1, "effects": ["vendor"]},
+      "send-email": {"cls": 2, "effects": ["mail"]},
+      "network": {"cls": 0},
+      "stdio": {"cls": 0},
+      "clock": {"cls": 0}
+    }
+  },
+  "blood": {
+    "services": {
+      "Quotes": "request-quote",
+      "Slot": "hold-slot",
+      "Payments": "pay",
+      "Email": "send-email",
+      "std.sys.Net": "network",
+      "std.sys.Stdio": "stdio",
+      "std.sys.Clock": "clock"
+    }
+  }
+}

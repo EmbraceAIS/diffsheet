@@ -1,0 +1,6 @@
+Package {
+    name: "purchase_pay"
+    version: "0.1.0"
+    entry: "purchase_pay.main"
+    caps: [.Net, .Stdio]
+}

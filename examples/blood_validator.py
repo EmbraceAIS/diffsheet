@@ -9,7 +9,10 @@ illegal moves don't exist rather than carrying warnings.
 
 Honest label: this is Python written in Blood's typed-effects *style*,
 not compiled Blood. Blood is pre-alpha; no toolchain is required or
-used here. Every function below declares its effects with @effects(...);
+used here. A separate experimental checker that reads real Blood
+`needs` / `fails` declarations lives in `packages/diffsheet-blood`
+(TypeScript, pre-alpha, no affiliation with Blood or Anomaly).
+Every function below declares its effects with @effects(...);
 effectful primitives check the declaration at runtime and refuse
 undeclared access. Pure functions declare @effects() -- the empty set.
 

@@ -233,6 +233,7 @@ def load_config(path: str) -> ProxyConfig:
                          or ((3, 600), (10, 86400)))),
         duplicate_window_s=float(mandate_raw.get("duplicate_window_s", 600)),
         new_payee_gate=bool(mandate_raw.get("new_payee_gate", True)),
+        allow_unknown_payee=bool(mandate_raw.get("allow_unknown_payee", False)),
         payee_allowlist=frozenset(mandate_raw.get("payee_allowlist") or []),
         payee_cap=float(mandate_raw.get("payee_cap") or 0),
         daily_cap=float(mandate_raw.get("daily_cap") or 0),

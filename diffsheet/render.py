@@ -40,13 +40,16 @@ TEMPLATES = {
         "gate_esc": " Escalated by {decider} for renegotiation.",
         "gate_pending": " Waiting for approval.",
         "nothing": " Nothing was paid.",
+        "nothing_bought": " Nothing was bought.",
+        "nothing_done": " Nothing was done.",
         "blocked_forbidden": " Blocked: not allowed by the rules.",
         "blocked_budget": " Blocked: over the remaining budget of {remain}.",
         "blocked_deadline": " Blocked: the deadline has passed.",
         "blocked_revoked": " Blocked: the mandate was revoked.",
         "blocked_other": " Blocked: {reason}.",
         "pause_velocity": " Paused: {detail}.",
-        "pause_duplicate": " Paused: same payee and amount inside the duplicate window.",
+        "pause_duplicate": " Paused: same payee and amount within {window}.",
+        "pause_unknown_payee": " Paused: payee unknown.",
         "pause_new_payee": " Paused: first payment to a payee that is not on the allowlist.",
         "pause_payee_cap": " Paused: this payment would pass the per-payee cap.",
         "pause_daily_cap": " Paused: this payment would pass the daily cap.",
@@ -225,6 +228,44 @@ def _did_not_happen(mv: Move) -> bool:
     return False
 
 
+_PAID_VERBS = frozenset({"pay", "pay-deposit", "refund"})
+_BOUGHT_VERBS = frozenset({"book", "buy", "buy-small"})
+
+
+def _nothing_sentence(tpl: dict, verb: str) -> str:
+    if verb in _BOUGHT_VERBS:
+        return tpl["nothing_bought"]
+    if verb in _PAID_VERBS:
+        return tpl["nothing"]
+    return tpl["nothing_done"]
+
+
+def _pause_sentence(tpl: dict, mv: Move) -> str:
+    if mv.pause == "velocity":
+        detail = "payment rate limit"
+        for tok in mv.diffs:
+            if tok.startswith("detail="):
+                detail = tok.split("=", 1)[1].replace("-", " ")
+        return tpl["pause_velocity"].format(detail=detail)
+    if mv.pause == "duplicate":
+        window = "10 minutes"
+        for tok in mv.diffs:
+            if tok.startswith("window="):
+                window = tok.split("=", 1)[1].replace("-", " ")
+        return tpl["pause_duplicate"].format(window=window)
+    if mv.pause == "new-payee":
+        return tpl["pause_new_payee"]
+    if mv.pause == "unknown-payee":
+        return tpl["pause_unknown_payee"]
+    if mv.pause == "payee-cap":
+        return tpl["pause_payee_cap"]
+    if mv.pause == "daily-cap":
+        return tpl["pause_daily_cap"]
+    if mv.pause == "tool-changed":
+        return tpl["pause_tool_changed"]
+    return tpl["pause_other"].format(reason=mv.pause)
+
+
 def render_move(mv: Move, locale: str = "en",
                 actor_names: dict | None = None,
                 currency: str | None = None) -> RenderedMove:
@@ -275,6 +316,8 @@ def render_move(mv: Move, locale: str = "en",
         chips.append(Chip(tpl["likely"].format(pct=mv.prob[0]), "amber"))
     if mv.cum_burn is not None:
         chips.append(Chip(tpl["budget"].format(pct=mv.cum_burn), "amber"))
+    if mv.pause:
+        sentence += _pause_sentence(tpl, mv)
     if mv.gate is not None:
         decision, decider = mv.gate.get("decision"), mv.gate.get("decider")
         decider_name = names.get(decider, decider) if decider else decider
@@ -302,30 +345,12 @@ def render_move(mv: Move, locale: str = "en",
             sentence += tpl["blocked_revoked"]
         else:
             sentence += tpl["blocked_other"].format(reason=mv.blocked)
-    if mv.pause:
-        if mv.pause == "velocity":
-            detail = "payment rate limit"
-            for tok in mv.diffs:
-                if tok.startswith("detail="):
-                    detail = tok.split("=", 1)[1].replace("-", " ")
-            sentence += tpl["pause_velocity"].format(detail=detail)
-        elif mv.pause == "duplicate":
-            sentence += tpl["pause_duplicate"]
-        elif mv.pause == "new-payee":
-            sentence += tpl["pause_new_payee"]
-        elif mv.pause == "payee-cap":
-            sentence += tpl["pause_payee_cap"]
-        elif mv.pause == "daily-cap":
-            sentence += tpl["pause_daily_cap"]
-        elif mv.pause == "tool-changed":
-            sentence += tpl["pause_tool_changed"]
-        else:
-            sentence += tpl["pause_other"].format(reason=mv.pause)
-    if rejected and mv.verb in ("pay", "pay-deposit"):
-        sentence += tpl["nothing"]
-    # Evidence is shown only when the move actually ran. A rejected or
-    # blocked attempt must not claim verification.
-    if mv.evidence is not None and not _did_not_happen(mv):
+    unfinished = bool(mv.blocked or mv.outcome == "fail" or rejected)
+    if unfinished:
+        sentence += _nothing_sentence(tpl, mv.verb)
+    # Evidence is shown only when the move actually ran. Rejected, blocked,
+    # and failed moves must not claim or verify anything.
+    if mv.evidence is not None and not unfinished and mv.outcome != "proposed":
         kind, who = mv.evidence
         who = who or "unknown"
         if kind == "ev":
@@ -334,9 +359,9 @@ def render_move(mv: Move, locale: str = "en",
         else:
             sentence += tpl["claimed"].format(who=who)
             chips.append(Chip(tpl["claimed_chip"], "amber"))
-    elif mv.evidence is not None and mv.evidence[0] == "cl" and not mv.blocked:
-        kind, who = mv.evidence
-        sentence += tpl["claimed"].format(who=who or "unknown")
+    elif (mv.evidence is not None and mv.evidence[0] == "cl"
+          and mv.outcome == "proposed" and not unfinished):
+        sentence += tpl["claimed"].format(who=mv.evidence[1] or "unknown")
         chips.append(Chip(tpl["claimed_chip"], "amber"))
     line = mv.canonical()
     if mv.sig:

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 — rejected-move wording and unknown payee
+
+- Rejected, blocked, and failed moves never render claimed or verified evidence. They end with “Nothing was done”, “Nothing was paid”, or “Nothing was bought”.
+- The pause reason is rendered before the approval decision.
+- A payment verb with no payee pauses as `pause:unknown-payee` unless `allow_unknown_payee` is true.
+
 ## 0.2.0 — security hardening
 
 - Approval screen and log quote untrusted tool values and escape HTML.

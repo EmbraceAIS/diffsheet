@@ -40,6 +40,20 @@ class TestUntrustedRendering(unittest.TestCase):
         self.assertNotIn("\n", sentence)
         self.assertEqual(sentence.count("Approved by You"), 1)
 
+    def test_internal_pause_fields_stay_out_of_the_sentence(self):
+        move = __import__("diffsheet").notation.Move(
+            1, "ag", "1", "book",
+            diffs=["amount=500", "window=10-minutes", "detail=4th-payment-in-10-minutes"],
+            cls=2,
+        )
+        move.pause = "duplicate"
+        move.gate = {"timed_s": 3, "decision": "no", "decider": "hu"}
+        move.outcome = "fail"
+        sentence = render_move(move, currency="INR").sentence
+        self.assertNotIn("window", sentence)
+        self.assertNotIn("10-minutes", sentence)
+        self.assertIn("within 10 minutes", sentence)
+
     def test_quote_strips_controls_and_caps_length(self):
         quoted = quote_untrusted("a\x00b" + ("x" * 200))
         self.assertNotIn("\x00", quoted)
@@ -202,6 +216,44 @@ class TestApprovalHardening(unittest.TestCase):
             "/api/decide", origin=f"http://127.0.0.1:{self.gate.port}",
             method="POST", body={"decision": "ok"})
         self.assertEqual(code, 403)
+
+
+class TestApprovalHistory(unittest.TestCase):
+    def test_history_includes_the_move_completed_after_approval(self):
+        harness = ProxyHarness(write_config())
+        try:
+            harness.call("list_suppliers")
+            harness.call("request_quote", {"supplier": "northwind"})
+            harness.call("hold_slot", {"supplier": "northwind", "slot": "friday"})
+            outcome = {}
+
+            def pay():
+                outcome["result"] = harness.call(
+                    "pay", {"supplier": "northwind", "amount": 46000})
+
+            worker = threading.Thread(target=pay)
+            worker.start()
+            pending = None
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                state = http_json(approval_api(harness.url, "/api/state"))
+                if state.get("pending"):
+                    pending = state["pending"]
+                    break
+                time.sleep(0.05)
+            self.assertIsNotNone(pending)
+            decided = http_json(approval_api(harness.url, "/api/decide"),
+                                {"decision": "ok"})
+            self.assertTrue(decided.get("ok"))
+            worker.join(timeout=5)
+            self.assertFalse(outcome["result"].get("isError"))
+            state = http_json(approval_api(harness.url, "/api/state"))
+            sentences = [item["sentence"] for item in state["log"]]
+            self.assertTrue(any(text.startswith("Agent paid") for text in sentences),
+                            sentences)
+            self.assertEqual(state["spent"], 46000)
+        finally:
+            harness.close()
 
 
 class TestProxyInjection(unittest.TestCase):

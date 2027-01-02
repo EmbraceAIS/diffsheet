@@ -6,3 +6,6 @@ build/
 .venv/
 .DS_Store
 .diffsheet/
+node_modules/
+packages/diffsheet-sandbox/dist/
+

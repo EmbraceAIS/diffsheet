@@ -169,7 +169,7 @@ quotes, hold a Friday slot, refuse a forbidden email, refuse a ₹52,000
 payment over the ₹50,000 budget, then pause on the ₹46,000 payment until
 you approve or reject it on the local page. The first delivery confirm
 fails with `timeout` and is recorded as failed. Open the URL the demo
-prints (default `http://127.0.0.1:8765/`). Nothing is auto-approved.
+prints, including the session token (`http://127.0.0.1:8765/?t=...`). Nothing is auto-approved. See [SECURITY.md](SECURITY.md).
 `--terminal` uses a `y/N` prompt instead. `--ci` is only for automated
 tests: it clicks Approve through the same HTTP API the page uses, and
 only after the gate is actually pending.

@@ -23,6 +23,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import parse_qs, urlparse
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
@@ -74,11 +75,21 @@ def drain_stderr(proc: subprocess.Popen) -> None:
         sys.stderr.write(line.decode("utf-8", "replace"))
 
 
-def http_json(url: str, payload: dict | None = None) -> dict:
+def api_url(base_url: str, path: str) -> tuple[str, str]:
+    parsed = urlparse(base_url)
+    token = (parse_qs(parsed.query).get("t") or [""])[0]
+    return f"{parsed.scheme}://{parsed.netloc}{path}?t={token}", token
+
+
+def http_json(url: str, payload: dict | None = None, token: str = "") -> dict:
     data = None if payload is None else json.dumps(payload).encode("utf-8")
+    headers = {}
+    if data:
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["X-Diffsheet-Token"] = token
     req = urllib.request.Request(
-        url, data=data,
-        headers={"Content-Type": "application/json"} if data else {},
+        url, data=data, headers=headers,
         method="GET" if payload is None else "POST",
     )
     with urllib.request.urlopen(req, timeout=5) as resp:
@@ -87,11 +98,11 @@ def http_json(url: str, payload: dict | None = None) -> dict:
 
 def ci_human(base_url: str, stop: threading.Event) -> None:
     """Use the real approval HTTP API, and only after the gate is pending."""
-    state_url = base_url.rstrip("/") + "/api/state"
-    decide_url = base_url.rstrip("/") + "/api/decide"
+    state_url, token = api_url(base_url, "/api/state")
+    decide_url, _token = api_url(base_url, "/api/decide")
     while not stop.is_set():
         try:
-            state = http_json(state_url)
+            state = http_json(state_url, token=token)
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
             time.sleep(0.1)
             continue
@@ -101,7 +112,7 @@ def ci_human(base_url: str, stop: threading.Event) -> None:
                 raise RuntimeError(f"unexpected gate: {pending}")
             print("CI: approval screen is blocking on payment; sending Approve "
                   "through the same HTTP API a browser uses.", flush=True)
-            http_json(decide_url, {"decision": "ok"})
+            http_json(decide_url, {"decision": "ok"}, token=token)
             return
         time.sleep(0.1)
 
@@ -215,7 +226,8 @@ def main() -> int:
             helper.join(timeout=5)
 
         if url:
-            state = http_json(url.rstrip("/") + "/api/state")
+            state_url, token = api_url(url, "/api/state")
+            state = http_json(state_url, token=token)
             print("\nWhat the human sees:")
             for item in state.get("log") or []:
                 chips = " ".join(f"[{c['label']}:{c['colour']}]"

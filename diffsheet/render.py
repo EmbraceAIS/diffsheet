@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .notation import Move, Score
+from .untrusted import quote_untrusted
 
 # Colour semantics (locked): blue routine, amber material,
 # red irreversible/prohibited, green verified.
@@ -44,6 +45,13 @@ TEMPLATES = {
         "blocked_deadline": " Blocked: the deadline has passed.",
         "blocked_revoked": " Blocked: the mandate was revoked.",
         "blocked_other": " Blocked: {reason}.",
+        "pause_velocity": " Paused: {detail}.",
+        "pause_duplicate": " Paused: same payee and amount inside the duplicate window.",
+        "pause_new_payee": " Paused: first payment to a payee that is not on the allowlist.",
+        "pause_payee_cap": " Paused: this payment would pass the per-payee cap.",
+        "pause_daily_cap": " Paused: this payment would pass the daily cap.",
+        "pause_tool_changed": " Paused: this tool's name, description, or schema changed.",
+        "pause_other": " Paused: {reason}.",
         "verified": " Verified by {who}.",
         "claimed": " Claimed by {who}, not yet verified.",
         "blunder": " Flagged: small change, huge consequence.",
@@ -192,10 +200,11 @@ def _diff_phrase(tpl: dict, diffs: list[str]) -> str:
         if ":" in d and ">" in d:
             key, rest = d.split(":", 1)
             old, new = rest.split(">", 1)
-            out.append(tpl["diff_change"].format(key=key, old=old, new=new))
+            out.append(tpl["diff_change"].format(
+                key=key, old=quote_untrusted(old), new=quote_untrusted(new)))
         elif "=" in d:
             key, value = d.split("=", 1)
-            out.append(tpl["diff_set"].format(key=key, value=value))
+            out.append(tpl["diff_set"].format(key=key, value=quote_untrusted(value)))
         else:
             for i, ch in enumerate(d):
                 if ch in "+-" and i > 0:
@@ -293,7 +302,26 @@ def render_move(mv: Move, locale: str = "en",
             sentence += tpl["blocked_revoked"]
         else:
             sentence += tpl["blocked_other"].format(reason=mv.blocked)
-    elif rejected and mv.verb in ("pay", "pay-deposit"):
+    if mv.pause:
+        if mv.pause == "velocity":
+            detail = "payment rate limit"
+            for tok in mv.diffs:
+                if tok.startswith("detail="):
+                    detail = tok.split("=", 1)[1].replace("-", " ")
+            sentence += tpl["pause_velocity"].format(detail=detail)
+        elif mv.pause == "duplicate":
+            sentence += tpl["pause_duplicate"]
+        elif mv.pause == "new-payee":
+            sentence += tpl["pause_new_payee"]
+        elif mv.pause == "payee-cap":
+            sentence += tpl["pause_payee_cap"]
+        elif mv.pause == "daily-cap":
+            sentence += tpl["pause_daily_cap"]
+        elif mv.pause == "tool-changed":
+            sentence += tpl["pause_tool_changed"]
+        else:
+            sentence += tpl["pause_other"].format(reason=mv.pause)
+    if rejected and mv.verb in ("pay", "pay-deposit"):
         sentence += tpl["nothing"]
     # Evidence is shown only when the move actually ran. A rejected or
     # blocked attempt must not claim verification.

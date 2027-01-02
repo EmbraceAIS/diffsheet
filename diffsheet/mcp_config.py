@@ -224,6 +224,19 @@ def load_config(path: str) -> ProxyConfig:
         timed_cancel_s=int(mandate_raw.get("timed_cancel_s", 3)),
         verbs=_parse_verbs(mandate_raw.get("verbs")),
         currency=mandate_raw.get("currency"),
+        payment_verbs=_as_ident_list(
+            "payment_verbs",
+            mandate_raw.get("payment_verbs") or ["pay", "pay-deposit"]),
+        velocity_limits=tuple(
+            (int(item[0]), float(item[1]))
+            for item in (mandate_raw.get("velocity_limits")
+                         or ((3, 600), (10, 86400)))),
+        duplicate_window_s=float(mandate_raw.get("duplicate_window_s", 600)),
+        new_payee_gate=bool(mandate_raw.get("new_payee_gate", True)),
+        payee_allowlist=frozenset(mandate_raw.get("payee_allowlist") or []),
+        payee_cap=float(mandate_raw.get("payee_cap") or 0),
+        daily_cap=float(mandate_raw.get("daily_cap") or 0),
+        payee_key=str(mandate_raw.get("payee_key") or "supplier"),
     )
 
     upstreams_raw = raw.get("upstreams")

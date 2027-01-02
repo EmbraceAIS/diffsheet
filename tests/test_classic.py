@@ -15,13 +15,14 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
 
 from diffsheet.mcp_config import load_config, match_tool_policy  # noqa: E402
+from tests.test_mcp_proxy import approval_api  # noqa: E402
 from diffsheet.mcp_stdio import StdioEndpoint  # noqa: E402
 from diffsheet.session import restore_runtime, save_runtime  # noqa: E402
 from diffsheet.runtime import Mandate, ProposedMove, Runtime, VerbSpec  # noqa: E402
 try:
-    from tests.test_mcp_proxy import ProxyHarness, http_json, write_config  # noqa: E402
+    from tests.test_mcp_proxy import ProxyHarness, approval_api, http_json, write_config  # noqa: E402
 except ImportError:
-    from test_mcp_proxy import ProxyHarness, http_json, write_config  # noqa: E402
+    from test_mcp_proxy import ProxyHarness, approval_api, http_json, write_config  # noqa: E402
 
 
 def start_http_upstream(token: str | None = None) -> tuple[subprocess.Popen, int]:
@@ -122,14 +123,14 @@ class TestUnlistedGate(unittest.TestCase):
             pending = None
             deadline = time.time() + 5
             while time.time() < deadline:
-                state = http_json(harness.url.rstrip("/") + "/api/state")
+                state = http_json(approval_api(harness.url, "/api/state"))
                 if state.get("pending"):
                     pending = state["pending"]
                     break
                 time.sleep(0.05)
             self.assertIsNotNone(pending)
             self.assertTrue(worker.is_alive())
-            http_json(harness.url.rstrip("/") + "/api/decide", {"decision": "ok"})
+            http_json(approval_api(harness.url, "/api/decide"), {"decision": "ok"})
             worker.join(timeout=5)
             self.assertFalse(outcome["result"].get("isError"))
         finally:
@@ -186,9 +187,9 @@ class TestPersistence(unittest.TestCase):
             def approve():
                 deadline = time.time() + 5
                 while time.time() < deadline:
-                    state = http_json(harness.url.rstrip("/") + "/api/state")
+                    state = http_json(approval_api(harness.url, "/api/state"))
                     if state.get("pending"):
-                        http_json(harness.url.rstrip("/") + "/api/decide",
+                        http_json(approval_api(harness.url, "/api/decide"),
                                   {"decision": "ok"})
                         return
                     time.sleep(0.05)
@@ -207,7 +208,7 @@ class TestPersistence(unittest.TestCase):
         path2 = write_config(session_dir=session)
         harness2 = ProxyHarness(path2)
         try:
-            state = http_json(harness2.url.rstrip("/") + "/api/state")
+            state = http_json(approval_api(harness2.url, "/api/state"))
             self.assertEqual(state["spent"], 46000)
             self.assertGreaterEqual(len(state["log"]), 3)
             # A further over-budget pay is refused using resumed spend.
@@ -288,7 +289,7 @@ class TestProtocol(unittest.TestCase):
             worker.start()
             deadline = time.time() + 5
             while time.time() < deadline:
-                state = http_json(harness.url.rstrip("/") + "/api/state")
+                state = http_json(approval_api(harness.url, "/api/state"))
                 if state.get("pending"):
                     break
                 time.sleep(0.05)
@@ -300,7 +301,7 @@ class TestProtocol(unittest.TestCase):
                            "reason": "test"},
             })
             worker.join(timeout=5)
-            state = http_json(harness.url.rstrip("/") + "/api/state")
+            state = http_json(approval_api(harness.url, "/api/state"))
             self.assertEqual(state["spent"], 0)
         finally:
             harness.close()

@@ -13,6 +13,8 @@ standard library.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -22,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from .approval import ApprovalGate, make_approval
+from .untrusted import looks_like_instruction, quote_untrusted
 from .mcp_config import (ProxyConfig, ToolPolicy, fail_reason, load_config,
                          match_tool_policy, tool_to_verb)
 from .mcp_http import connect_http
@@ -169,6 +172,10 @@ class DiffsheetProxy:
         self.notify = None  # set by serve() to push notifications to the agent
         self.cancelled: set[Any] = set()
         self._caps = {"tools": {"listChanged": True}}
+        self.tool_prints: dict[str, str] = {}
+        self.changed_tools: set[str] = set()
+        self.tool_warnings: list[str] = []
+        self._noted_changes: set[str] = set()
 
     def _on_upstream_notification(self, spec_name: str, msg: dict) -> None:
         method = msg.get("method")
@@ -216,6 +223,7 @@ class DiffsheetProxy:
             )
             self.started_unix = time.time()
         self.runtime_holder["rt"] = self.runtime
+        self._check_tool_fingerprints()
 
     def _rebuild_routes(self) -> None:
         for client in self.upstreams:
@@ -242,6 +250,7 @@ class DiffsheetProxy:
                     raise RuntimeError(f"tool name collision: {exposed!r}")
                 routes[exposed] = (client, original, tool)
         self.routes = routes
+        self._check_tool_fingerprints()
         resources = {}
         prompts = {}
         multi = len(self.upstreams) > 1
@@ -268,6 +277,69 @@ class DiffsheetProxy:
                           for c in self.upstreams):
             caps["prompts"] = {"listChanged": True}
         self._caps = caps
+
+    def _fingerprint(self, tool: dict) -> str:
+        blob = json.dumps({
+            "name": tool.get("name"),
+            "description": tool.get("description"),
+            "inputSchema": tool.get("inputSchema"),
+        }, sort_keys=True, separators=(",", ":"), default=str)
+        return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+    def _prints_path(self) -> str | None:
+        if not self.config.session_dir:
+            return None
+        return os.path.join(self.config.session_dir, "tools.json")
+
+    def _load_prints(self) -> None:
+        path = self._prints_path()
+        if not path or not os.path.exists(path) or self.tool_prints:
+            return
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.tool_prints = dict(data.get("fingerprints") or {})
+        self.changed_tools = set(data.get("changed") or [])
+        self._noted_changes = set(data.get("noted") or [])
+
+    def _save_prints(self) -> None:
+        path = self._prints_path()
+        if not path:
+            return
+        os.makedirs(self.config.session_dir, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"fingerprints": self.tool_prints,
+                       "changed": sorted(self.changed_tools),
+                       "noted": sorted(self._noted_changes)}, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp, path)
+
+    def _check_tool_fingerprints(self) -> None:
+        self._load_prints()
+        warnings = []
+        for exposed, (_client, _original, tool) in self.routes.items():
+            digest = self._fingerprint(tool)
+            previous = self.tool_prints.get(exposed)
+            if previous is None:
+                self.tool_prints[exposed] = digest
+            elif previous != digest:
+                self.changed_tools.add(exposed)
+                warnings.append(
+                    f"Tool {quote_untrusted(exposed)} changed its description or schema. "
+                    "It now needs approval.")
+                if self.runtime is not None and exposed not in self._noted_changes:
+                    self.runtime.record_tool_change(exposed.replace(".", "-"))
+                    self._noted_changes.add(exposed)
+            description = tool.get("description") or ""
+            if looks_like_instruction(description):
+                warnings.append(
+                    f"Tool {quote_untrusted(exposed)} has instruction-like text in its description.")
+        self.tool_warnings = warnings
+        if self.approval is not None:
+            self.approval.warnings = list(warnings)
+        self._save_prints()
+        if warnings and self.runtime is not None:
+            self.persist()
 
     def persist(self, pending: dict | None = None) -> None:
         if self.runtime is None or not self.config.session_dir:
@@ -340,6 +412,8 @@ class DiffsheetProxy:
         arguments = arguments or {}
         with self.lock:
             assert self.runtime is not None
+            if name in self.changed_tools:
+                policy.force_gate = True
             if policy.force_gate or not policy.listed:
                 verbs = dict(self.runtime.mandate.verbs or {})
                 if policy.verb not in verbs:

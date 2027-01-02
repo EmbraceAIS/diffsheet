@@ -8,7 +8,8 @@ version = "0.2.0"
 description = "A chess-like scoresheet and rulebook for supervising AI agents"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "AGPL-3.0-or-commercial; docs CC-BY-4.0 (draft)" }
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "COMMERCIAL-LICENSE.md", "docs/LICENSE"]
 authors = [{ name = "Sunil Gowthem Kamaraj" }]
 keywords = ["ai-agents", "human-in-the-loop", "audit", "notation", "mcp"]
 classifiers = [

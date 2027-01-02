@@ -1,7 +1,7 @@
 {
   "name": "diffsheet-sandbox",
   "version": "0.2.0",
-  "private": true,
+  "license": "AGPL-3.0-only",
   "description": "Diffsheet Sandbox: mandate, gates, and hash-chained scores inside a Code Mode isolate",
   "type": "module",
   "main": "./dist/src/index.js",

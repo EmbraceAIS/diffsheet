@@ -73,8 +73,14 @@ export const PAGE = `<!DOCTYPE html>
     const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"}[c]));
     const chip = (c) => \`<span class="chip \${esc(c.colour)}">\${esc(c.label)}</span>\`;
     const headers = {"X-Diffsheet-Token": token};
+    let refreshSeq = 0;
     async function refresh() {
-      const state = await fetch("/api/state", {headers}).then(r => r.json());
+      const mine = ++refreshSeq;
+      const response = await fetch("/api/state", {headers, cache: "no-store"});
+      if (!response.ok) return;
+      const state = await response.json();
+      if (mine !== refreshSeq) return;
+      if (!Array.isArray(state.log)) return;
       document.getElementById("outcome").textContent = state.outcome;
       document.getElementById("limits").innerHTML = [
         ["Budget", state.budget_label],
@@ -100,15 +106,28 @@ export const PAGE = `<!DOCTYPE html>
         actions.hidden = true;
       }
       const log = document.getElementById("log");
-      log.innerHTML = state.log.map(item =>
-        \`<li>\${esc(item.sentence)}<div class="chips">\${item.chips.map(chip).join("")}</div></li>\`
-      ).join("");
+      log.replaceChildren();
+      for (const item of state.log) {
+        const li = document.createElement("li");
+        li.append(document.createTextNode(item.sentence || ""));
+        const chips = document.createElement("div");
+        chips.className = "chips";
+        for (const c of item.chips || []) {
+          const span = document.createElement("span");
+          span.className = "chip " + (c.colour || "");
+          span.textContent = c.label || "";
+          chips.append(span);
+        }
+        li.append(chips);
+        log.append(li);
+      }
       document.getElementById("log-empty").hidden = state.log.length > 0;
     }
     async function decide(decision) {
       await fetch("/api/decide", {method:"POST", headers:{"Content-Type":"application/json", "X-Diffsheet-Token": token},
                                   body: JSON.stringify({decision})});
-      refresh();
+      await refresh();
+      setTimeout(refresh, 400);
     }
     document.getElementById("approve").onclick = () => decide("ok");
     document.getElementById("reject").onclick = () => decide("no");

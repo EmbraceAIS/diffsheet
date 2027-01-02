@@ -116,7 +116,7 @@ function fill(tpl: string, values: Record<string, string>): string {
 function diffPhrase(tpl: (typeof TEMPLATES)["en"], diffs: string[]): string {
   const out: string[] = [];
   for (const d of diffs) {
-    if (d.startsWith("amount=") || d.startsWith("remain=")) continue;
+    if (d.startsWith("amount=") || d.startsWith("remain=") || d.startsWith("window=") || d.startsWith("detail=")) continue;
     if (d.includes(":") && d.includes(">")) {
       const [key, rest] = splitOnce(d, ":");
       const [oldV, newV] = splitOnce(rest, ">");

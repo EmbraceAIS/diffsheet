@@ -2,6 +2,7 @@
   "outcome": "equipment booked within budget by the deadline",
   "mandate": {
     "budget": 50000,
+    "currency": "INR",
     "deadline_s": 86400,
     "forbidden_verbs": ["send-email"],
     "gate_verbs": ["pay"],

@@ -160,7 +160,9 @@ class TestProxyPolicy(unittest.TestCase):
         self.assertTrue(over.get("isError"))
         self.assertIn("budget", over["content"][0]["text"].lower())
         state = http_json(self.harness.url.rstrip("/") + "/api/state")
-        self.assertEqual(state["log"], [])
+        sentences = " ".join(item["sentence"] for item in state["log"])
+        self.assertIn("Blocked: not allowed by the rules", sentences)
+        self.assertIn("Blocked: over the remaining budget", sentences)
         self.assertEqual(state["spent"], 0)
 
     def test_payment_blocks_until_http_decision(self):

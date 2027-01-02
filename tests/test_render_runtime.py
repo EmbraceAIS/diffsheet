@@ -40,7 +40,10 @@ class TestRuntime(unittest.TestCase):
         rt = make_runtime()
         with self.assertRaises(MandateViolation):
             rt.execute(ProposedMove("send-email", cls=0))
-        self.assertEqual(rt.moves, [])  # never entered the record as done
+        self.assertEqual(len(rt.moves), 1)
+        self.assertEqual(rt.moves[0].blocked, "forbidden")
+        self.assertEqual(rt.moves[0].outcome, "fail")
+        self.assertEqual(rt.spent, 0)
 
     def test_over_budget_rejected(self):
         rt = make_runtime()
@@ -48,6 +51,8 @@ class TestRuntime(unittest.TestCase):
         rt.done(mv)
         with self.assertRaises(MandateViolation):
             rt.execute(ProposedMove("buy", cls=1, amount=20000))
+        self.assertEqual(rt.moves[-1].blocked, "over-budget")
+        self.assertEqual(rt.spent, 40000)
 
     def test_gate_pauses_via_callback(self):
         seen = []
@@ -82,7 +87,8 @@ class TestRuntime(unittest.TestCase):
         rt.revoke()
         with self.assertRaises(Revoked):
             rt.execute(ProposedMove("req-quotes", cls=0))
-        self.assertEqual(rt.moves[-1].verb, "resign")
+        self.assertEqual(rt.moves[-2].verb, "resign")
+        self.assertEqual(rt.moves[-1].blocked, "revoked")
 
     def test_emitted_score_validates_with_hash_chain(self):
         rt = make_runtime()

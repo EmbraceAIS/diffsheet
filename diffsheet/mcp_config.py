@@ -223,6 +223,7 @@ def load_config(path: str) -> ProxyConfig:
         gate_verbs=_as_ident_list("gate_verbs", mandate_raw.get("gate_verbs")),
         timed_cancel_s=int(mandate_raw.get("timed_cancel_s", 3)),
         verbs=_parse_verbs(mandate_raw.get("verbs")),
+        currency=mandate_raw.get("currency"),
     )
 
     upstreams_raw = raw.get("upstreams")

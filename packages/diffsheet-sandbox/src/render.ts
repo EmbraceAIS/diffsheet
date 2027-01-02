@@ -33,7 +33,10 @@ const TEMPLATES = {
     blocked_revoked: " Blocked: the mandate was revoked.",
     blocked_other: " Blocked: {reason}.",
     pause_velocity: " Paused: {detail}.",
-    pause_duplicate: " Paused: same payee and amount inside the duplicate window.",
+    pause_duplicate: " Paused: same payee and amount within {window}.",
+    pause_unknown_payee: " Paused: payee unknown.",
+    nothing_bought: " Nothing was bought.",
+    nothing_done: " Nothing was done.",
     pause_new_payee: " Paused: first payment to a payee that is not on the allowlist.",
     pause_payee_cap: " Paused: this payment would pass the per-payee cap.",
     pause_daily_cap: " Paused: this payment would pass the daily cap.",
@@ -246,6 +249,26 @@ export function renderMove(
   if (mv.cum_burn !== null) {
     chips.push(new Chip(fill(tpl.budget, { pct: formatG(mv.cum_burn) }), "amber"));
   }
+  if (mv.pause) {
+    if (mv.pause === "velocity") {
+      let detail = "payment rate limit";
+      for (const tok of mv.diffs) {
+        if (tok.startsWith("detail=")) detail = tok.slice(7).replaceAll("-", " ");
+      }
+      sentence += fill(tpl.pause_velocity, { detail });
+    } else if (mv.pause === "duplicate") {
+      let window = "10 minutes";
+      for (const tok of mv.diffs) {
+        if (tok.startsWith("window=")) window = tok.slice(7).replaceAll("-", " ");
+      }
+      sentence += fill(tpl.pause_duplicate, { window });
+    } else if (mv.pause === "new-payee") sentence += tpl.pause_new_payee;
+    else if (mv.pause === "unknown-payee") sentence += tpl.pause_unknown_payee;
+    else if (mv.pause === "payee-cap") sentence += tpl.pause_payee_cap;
+    else if (mv.pause === "daily-cap") sentence += tpl.pause_daily_cap;
+    else if (mv.pause === "tool-changed") sentence += tpl.pause_tool_changed;
+    else sentence += fill(tpl.pause_other, { reason: mv.pause });
+  }
   if (mv.gate !== null) {
     const decision = mv.gate.decision;
     const decider = mv.gate.decider;
@@ -272,24 +295,13 @@ export function renderMove(
     else if (mv.blocked === "revoked") sentence += tpl.blocked_revoked;
     else sentence += fill(tpl.blocked_other, { reason: mv.blocked });
   }
-  if (mv.pause) {
-    if (mv.pause === "velocity") {
-      let detail = "payment rate limit";
-      for (const tok of mv.diffs) {
-        if (tok.startsWith("detail=")) detail = tok.slice(7).replaceAll("-", " ");
-      }
-      sentence += fill(tpl.pause_velocity, { detail });
-    } else if (mv.pause === "duplicate") sentence += tpl.pause_duplicate;
-    else if (mv.pause === "new-payee") sentence += tpl.pause_new_payee;
-    else if (mv.pause === "payee-cap") sentence += tpl.pause_payee_cap;
-    else if (mv.pause === "daily-cap") sentence += tpl.pause_daily_cap;
-    else if (mv.pause === "tool-changed") sentence += tpl.pause_tool_changed;
-    else sentence += fill(tpl.pause_other, { reason: mv.pause });
+  const unfinished = Boolean(mv.blocked || mv.outcome === "fail" || rejected);
+  if (unfinished) {
+    if (mv.verb === "book" || mv.verb === "buy" || mv.verb === "buy-small") sentence += tpl.nothing_bought;
+    else if (mv.verb === "pay" || mv.verb === "pay-deposit" || mv.verb === "refund") sentence += tpl.nothing;
+    else sentence += tpl.nothing_done;
   }
-  if (rejected && (mv.verb === "pay" || mv.verb === "pay-deposit")) {
-    sentence += tpl.nothing;
-  }
-  if (mv.evidence !== null && !didNotHappen(mv)) {
+  if (mv.evidence !== null && !unfinished && mv.outcome !== "proposed") {
     const [kind, whoRaw] = mv.evidence;
     const who = whoRaw || "unknown";
     if (kind === "ev") {
@@ -299,9 +311,8 @@ export function renderMove(
       sentence += fill(tpl.claimed, { who });
       chips.push(new Chip(tpl.claimed_chip, "amber"));
     }
-  } else if (mv.evidence !== null && mv.evidence[0] === "cl" && !mv.blocked) {
-    const who = mv.evidence[1] || "unknown";
-    sentence += fill(tpl.claimed, { who });
+  } else if (mv.evidence !== null && mv.evidence[0] === "cl" && mv.outcome === "proposed" && !unfinished) {
+    sentence += fill(tpl.claimed, { who: mv.evidence[1] || "unknown" });
     chips.push(new Chip(tpl.claimed_chip, "amber"));
   }
   let line = mv.canonical();

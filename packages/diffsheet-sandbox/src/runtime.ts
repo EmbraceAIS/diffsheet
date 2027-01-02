@@ -120,6 +120,7 @@ export type MandateInit = {
   velocity_limits?: Array<[number, number] | number[]>;
   duplicate_window_s?: number;
   new_payee_gate?: boolean;
+  allow_unknown_payee?: boolean;
   payee_allowlist?: Iterable<string>;
   payee_cap?: number;
   daily_cap?: number;
@@ -141,6 +142,7 @@ export class Mandate {
   velocity_limits: Array<[number, number]>;
   duplicate_window_s: number;
   new_payee_gate: boolean;
+  allow_unknown_payee: boolean;
   payee_allowlist: Set<string>;
   payee_cap: number;
   daily_cap: number;
@@ -185,6 +187,7 @@ export class Mandate {
     );
     this.duplicate_window_s = init.duplicate_window_s ?? 600;
     this.new_payee_gate = init.new_payee_gate ?? true;
+    this.allow_unknown_payee = init.allow_unknown_payee ?? false;
     this.payee_allowlist = new Set(init.payee_allowlist ?? []);
     this.payee_cap = init.payee_cap ?? 0;
     this.daily_cap = init.daily_cap ?? 0;
@@ -468,6 +471,9 @@ export class Runtime {
         }
       }
     }
+    if (!payee && !this.mandate.allow_unknown_payee) {
+      return ["unknown-payee", "payee unknown"];
+    }
     if (
       this.mandate.new_payee_gate &&
       payee &&
@@ -671,6 +677,13 @@ export class Runtime {
       fields.push(`pause:${meta.pause}`);
       if (meta.pause === "velocity" && meta.pause_detail) {
         const token = "detail=" + meta.pause_detail.replace("Paused: ", "").replaceAll(" ", "-").replace(/\.$/, "");
+        fields.push(token);
+        if (!diffs.includes(token)) diffs.push(token);
+      }
+      if (meta.pause === "duplicate") {
+        const window = this.mandate.duplicate_window_s;
+        const label = window === 600 ? "10-minutes" : window === 86400 ? "a-day" : `${window}s`;
+        const token = `window=${label}`;
         fields.push(token);
         if (!diffs.includes(token)) diffs.push(token);
       }
